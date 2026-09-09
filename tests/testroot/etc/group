@@ -1,0 +1,8 @@
+root:x:0:
+alice:x:1000:
+bob:x:1001:
+service:x:1002:
+disabled:x:1003:
+wheel:x:10:alice
+developers:x:2000:alice,bob
+

@@ -1,0 +1,7 @@
+# The managed module is present on disk, but not active here.
+auth       required     pam_unix.so
+# auth     optional     pam_manager_device.so
+account    required     pam_unix.so
+password   required     pam_unix.so
+session    required     pam_unix.so
+

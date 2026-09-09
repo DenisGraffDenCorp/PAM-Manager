@@ -1,0 +1,13 @@
+/target/
+
+# Editor temporary files
+*~
+*.swp
+*.swo
+*.tmp
+.idea/
+.vscode/
+
+# OS-generated junk
+.DS_Store
+Thumbs.db

@@ -1,0 +1,7 @@
+# Test login service
+
+auth       required     pam_unix.so
+auth       optional     pam_phone.so debug
+account    required     pam_unix.so
+session    required     pam_unix.so
+

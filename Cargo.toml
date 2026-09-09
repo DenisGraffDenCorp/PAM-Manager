@@ -1,0 +1,17 @@
+[package]
+name = "pam-manager"
+version = "0.1.0"
+edition = "2021"
+description = "Read-only PAM configuration analyzer for Linux"
+license = "MIT"
+
+[lib]
+name = "pam_manager"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pam-manager"
+path = "src/main.rs"
+
+[dependencies]
+
