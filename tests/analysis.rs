@@ -1,11 +1,15 @@
 use pam_manager::analysis::analyze_with;
-use pam_manager::model::{ModuleOrigin, ModuleState, PamStackKind};
+use pam_manager::locale::{Language, Translator};
+use pam_manager::model::{
+    AdditionalFileKind, Distribution, FindingSeverity, ModuleOrigin, ModuleState, PamStackKind,
+    UserCategory,
+};
 use pam_manager::packages::{Ownership, PackageOwnerResolver};
 use pam_manager::paths::SystemRoot;
-use pam_manager::services::read_services;
-use pam_manager::users::{interactive_users, read_users};
+use pam_manager::services::{direct_includes, read_services};
+use pam_manager::users::read_users;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn test_root() -> SystemRoot {
     SystemRoot::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot"))
@@ -39,35 +43,32 @@ impl PackageOwnerResolver for FakeOwnerResolver {
 }
 
 #[test]
-fn reads_uid_min_and_classifies_interactive_users() {
-    let (uid_min, users) = read_users(&test_root()).unwrap();
-    assert_eq!(uid_min, 1500);
-    let interactive = interactive_users(&users);
-    assert_eq!(interactive.len(), 3);
-    assert!(interactive.iter().any(|user| user.username == "alice"));
-    assert!(interactive.iter().any(|user| user.username == "bob"));
-    assert!(interactive
-        .iter()
-        .any(|user| user.username == "user_with_a_very_long_name" && user.groups.len() == 6));
-    assert!(users
-        .iter()
-        .any(|user| user.username == "service" && !user.interactive));
-    assert!(users
-        .iter()
-        .any(|user| user.username == "disabled" && !user.interactive));
+fn users_are_local_entries_with_factual_uid_categories_and_shell_membership() {
+    let (ranges, users) = read_users(&test_root()).unwrap();
+    assert_eq!((ranges.regular_min, ranges.regular_max), (1500, 60000));
+    assert_eq!((ranges.system_min, ranges.system_max), (101, 1499));
+    let user = |name: &str| users.iter().find(|user| user.username == name).unwrap();
+    assert_eq!(user("root").category, UserCategory::Root);
+    assert_eq!(user("service").category, UserCategory::SystemUidRange);
+    assert_eq!(user("alice").category, UserCategory::RegularUidRange);
+    assert_eq!(user("disabled").shell_listed, Some(false));
+    assert_eq!(user("bob").shell_listed, Some(true));
+    assert_eq!(user("user_with_a_very_long_name").groups.len(), 6);
 }
 
 #[test]
-fn separates_active_services_from_backups_and_parses_stacks() {
-    let services = read_services(&test_root()).unwrap();
-    assert_eq!(services.active.len(), 3);
-    assert_eq!(services.backups.len(), 4);
-    assert!(services
-        .backups
-        .iter()
-        .any(|backup| backup.name == "sddm.bak.20260101"));
+fn service_configurations_are_separate_from_strict_filename_artifacts() {
+    let services = read_services(&test_root(), Distribution::Arch).unwrap();
+    assert_eq!(services.configurations.len(), 3);
+    assert_eq!(services.additional_files.len(), 5);
+    assert!(services.additional_files.iter().any(|file| {
+        file.name == "sddm.bak.20260101" && file.kind == AdditionalFileKind::BackupLike
+    }));
+    assert!(services.additional_files.iter().any(|file| {
+        file.name == "su.pacnew" && file.kind == AdditionalFileKind::PackageManagerArtifact
+    }));
     let login = services
-        .active
+        .configurations
         .iter()
         .find(|service| service.name == "login")
         .unwrap();
@@ -80,21 +81,21 @@ fn separates_active_services_from_backups_and_parses_stacks() {
     ] {
         assert!(login.entries.iter().any(|entry| entry.kind == kind));
     }
-    assert_eq!(login.entries[0].control, "[success=ok default=bad]");
-    assert_eq!(login.description, "Console login.");
+    let optional = login
+        .entries
+        .iter()
+        .find(|entry| entry.module == "pam_optional_missing.so")
+        .unwrap();
+    assert!(optional.suppress_missing_log);
+    assert_eq!(optional.control, "optional");
     assert_eq!(
-        services
-            .active
-            .iter()
-            .find(|service| service.name == "custom_unknown_service")
-            .unwrap()
-            .description,
-        "Unknown/custom PAM service."
+        direct_includes(login),
+        ["common-session", "system-auth"].map(str::to_owned)
     );
 }
 
 #[test]
-fn classifies_modules_from_ownership_and_usage() {
+fn module_origin_references_and_unavailable_severity_are_distinct() {
     let analysis = analyze_with(&test_root(), &FakeOwnerResolver).unwrap();
     let module = |name: &str| {
         analysis
@@ -103,80 +104,166 @@ fn classifies_modules_from_ownership_and_usage() {
             .find(|module| module.name == name)
             .unwrap()
     };
-
+    assert_eq!(analysis.distribution, Distribution::Arch);
     assert_eq!(module("pam_unix.so").origin, ModuleOrigin::PamCore);
     assert_eq!(module("pam_packaged.so").origin, ModuleOrigin::Packaged);
     assert_eq!(module("pam_phone.so").origin, ModuleOrigin::CustomUnmanaged);
     assert_eq!(module("pam_unknown.so").origin, ModuleOrigin::Unknown);
+    assert_eq!(module("pam_unused.so").state, ModuleState::NotReferenced);
+    assert_eq!(module("pam_phone.so").references.len(), 2);
     assert_eq!(
-        module("pam_missing.so").state,
-        ModuleState::ReferencedMissing
+        module("pam_required_missing.so").state,
+        ModuleState::Unavailable
     );
-    assert_eq!(module("pam_unused.so").state, ModuleState::InstalledUnused);
-    assert_eq!(module("pam_device.so").used_by, ["custom_unknown_service"]);
-    assert_eq!(module("pam_phone.so").used_by, ["login", "sshd"]);
-    assert_eq!(analysis.overview.backups_ignored, 4);
-    assert!(analysis
-        .modules
-        .iter()
-        .any(|module| module.name.contains("exceptionally_long")));
+    let severity = |name: &str| {
+        analysis
+            .status
+            .module_findings
+            .iter()
+            .find(|finding| finding.module == name)
+            .unwrap()
+            .severity
+    };
+    assert_eq!(severity("pam_required_missing.so"), FindingSeverity::Error);
+    assert_eq!(
+        severity("pam_optional_missing.so"),
+        FindingSeverity::Information
+    );
+    assert_eq!(severity("pam_review_missing.so"), FindingSeverity::Review);
+    assert_eq!(severity("pam_extended_missing.so"), FindingSeverity::Review);
+}
+
+fn run(args: &[&str], environment: &[(&str, &str)]) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pam-manager"));
+    command.args(args).env("NO_COLOR", "1");
+    for (key, value) in environment {
+        command.env(key, value);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
 }
 
 #[test]
-fn alternative_root_cli_lists_all_modules_and_has_no_ansi_when_disabled() {
-    let binary = env!("CARGO_BIN_EXE_pam-manager");
-    let output = Command::new(binary)
-        .args([
-            "--root",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot"),
-            "--no-color",
-            "modules",
-        ])
-        .env("COLUMNS", "24")
-        .output()
+fn default_is_russian_and_english_override_translates_semantics() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
+    let temporary_home = tempfile_path("missing-language-home");
+    let ru = run(&["--root", root, "status"], &[("HOME", &temporary_home)]);
+    assert!(ru.contains("Статус PAM Manager"));
+    assert!(ru.contains("Конфигурации PAM-сервисов"));
+    let en = run(
+        &["--root", root, "--lang", "en", "modules"],
+        &[("HOME", &temporary_home)],
+    );
+    assert!(en.contains("PAM modules"));
+    assert!(en.contains("REFERENCED IN"));
+    assert!(en.contains("Optional module unavailable"));
+}
+
+#[test]
+fn persisted_language_is_used_and_uppercase_back_navigation_works() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
+    let config_home = std::env::temp_dir().join(format!(
+        "pam-manager-locale-integration-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(config_home.join("pam-manager")).unwrap();
+    std::fs::write(config_home.join("pam-manager/config"), "language=en\n").unwrap();
+
+    let status = run(
+        &["--root", root, "status"],
+        &[("XDG_CONFIG_HOME", config_home.to_str().unwrap())],
+    );
+    assert!(status.contains("PAM Manager status"));
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pam-manager"))
+        .args(["--root", root])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"2\nB\n0\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(!stdout.contains('\u{1b}'));
+    assert!(stdout.matches("PAM Manager v0.1").count() >= 2);
+
+    std::fs::remove_dir_all(config_home).unwrap();
+}
+
+#[test]
+fn module_table_preserves_every_reference_without_ellipsis() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
+    let stdout = run(
+        &["--root", root, "--lang=en", "modules"],
+        &[("COLUMNS", "58")],
+    );
+    assert!(!stdout.contains('…'));
     for name in [
         "pam_phone.so",
         "pam_device.so",
         "pam_unused.so",
-        "pam_missing.so",
+        "pam_required_missing.so",
+        "pam_optional_missing.so",
     ] {
         assert!(stdout.contains(name), "{name} missing from output");
     }
+    assert!(stdout.contains("login"));
+    assert!(stdout.contains("sshd"));
 }
 
 #[test]
-fn users_all_includes_system_accounts() {
-    let binary = env!("CARGO_BIN_EXE_pam-manager");
+fn users_command_always_shows_all_local_accounts() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
-    let default = Command::new(binary)
-        .args(["--root", root, "users"])
-        .output()
-        .unwrap();
-    let all = Command::new(binary)
-        .args(["--root", root, "users", "--all"])
-        .output()
-        .unwrap();
-    assert!(!String::from_utf8(default.stdout)
-        .unwrap()
-        .contains("service"));
-    assert!(String::from_utf8(all.stdout).unwrap().contains("service"));
+    let stdout = run(&["--root", root, "users"], &[]);
+    assert!(stdout.contains("root"));
+    assert!(stdout.contains("service"));
+    assert!(stdout.contains("disabled"));
+    assert!(stdout.contains("Обычный UID-диапазон"));
+}
+
+#[test]
+fn additional_files_are_visible_but_not_status_metric() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
+    let services = run(&["--root", root, "services"], &[]);
+    assert!(services.contains("Дополнительные файлы"));
+    assert!(services.contains("sddm.bak.20260101"));
+    assert!(services.contains("su.pacnew"));
+    let status = run(&["--root", root, "status"], &[]);
+    assert!(!status.contains("ignored"));
+    assert!(!status.contains("Игнор"));
 }
 
 #[test]
 fn no_color_environment_disables_ansi() {
-    let output = Command::new(env!("CARGO_BIN_EXE_pam-manager"))
-        .args([
-            "--root",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot"),
-            "status",
-        ])
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(!String::from_utf8(output.stdout).unwrap().contains('\u{1b}'));
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
+    let stdout = run(&["--root", root, "status"], &[("NO_COLOR", "1")]);
+    assert!(!stdout.contains('\u{1b}'));
+}
+
+#[test]
+fn locale_metadata_has_both_languages() {
+    let ru = Translator::new(Language::Russian);
+    let en = Translator::new(Language::English);
+    let metadata = pam_manager::metadata::module_description("pam_unix.so");
+    assert_ne!(ru.metadata(metadata), en.metadata(metadata));
+}
+
+fn tempfile_path(name: &str) -> String {
+    std::env::temp_dir()
+        .join(format!("pam-manager-{name}-{}", std::process::id()))
+        .display()
+        .to_string()
 }

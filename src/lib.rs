@@ -4,6 +4,7 @@
 compile_error!("pam-manager supports Linux only");
 
 pub mod analysis;
+pub mod locale;
 pub mod metadata;
 pub mod model;
 pub mod modules;
@@ -28,6 +29,14 @@ impl ReadError {
             path: path.as_ref().to_path_buf(),
             source,
         }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn io_error(&self) -> &io::Error {
+        &self.source
     }
 }
 

@@ -32,6 +32,14 @@ impl SystemRoot {
         self.resolve("/etc/login.defs")
     }
 
+    pub fn shells(&self) -> PathBuf {
+        self.resolve("/etc/shells")
+    }
+
+    pub fn os_release(&self) -> PathBuf {
+        self.resolve("/etc/os-release")
+    }
+
     pub fn pam_dir(&self) -> PathBuf {
         self.resolve("/etc/pam.d")
     }

@@ -1,53 +1,124 @@
-use crate::model::{Finding, FindingLevel, ModuleState, PamAnalysis, PamOverview};
+use crate::model::{
+    Distribution, FindingSeverity, ModuleFinding, ModuleState, PamAnalysis, PamStatus,
+};
 use crate::modules::{read_modules, PROJECT_MODULES};
 use crate::packages::{PackageOwnerResolver, SystemPackageOwnerResolver};
 use crate::paths::SystemRoot;
 use crate::services::read_services;
-use crate::users::{interactive_users, read_users};
+use crate::users::read_users;
 use crate::Result;
+use std::fs;
 
 pub fn analyze(root: &SystemRoot) -> Result<PamAnalysis> {
-    let resolver = SystemPackageOwnerResolver::detect(root.is_real_system());
+    let distribution = detect_distribution(root);
+    let resolver = SystemPackageOwnerResolver::detect(distribution, root.is_real_system());
     analyze_with(root, &resolver)
 }
 
 pub fn analyze_with(root: &SystemRoot, resolver: &dyn PackageOwnerResolver) -> Result<PamAnalysis> {
-    let (uid_min, users) = read_users(root)?;
-    let services = read_services(root)?;
-    let modules = read_modules(root, &services.active, resolver)?;
-    let findings = modules
-        .iter()
-        .filter(|module| module.state == ModuleState::ReferencedMissing)
-        .map(|module| Finding {
-            level: FindingLevel::Error,
-            message: format!(
-                "{} is referenced by {} but was not found",
-                module.name,
-                module.used_by.join(", ")
-            ),
-        })
-        .collect::<Vec<_>>();
+    let distribution = detect_distribution(root);
+    let (uid_ranges, users) = read_users(root)?;
+    let services = read_services(root, distribution)?;
+    let modules = read_modules(root, &services.configurations, resolver)?;
+    let module_findings = unavailable_module_findings(&modules);
     let project_modules = modules
         .iter()
         .filter(|module| PROJECT_MODULES.contains(&module.name.as_str()))
         .cloned()
         .collect();
-    let overview = PamOverview {
-        interactive_users: interactive_users(&users).len(),
-        modules: modules
+    let status = PamStatus {
+        local_accounts: users.len(),
+        modules_found: modules
             .iter()
             .filter(|module| module.path.is_some())
             .count(),
-        active_services: services.active.len(),
-        backups_ignored: services.backups.len(),
+        service_configurations: services.configurations.len(),
         project_modules,
-        findings,
+        module_findings,
+        parse_issue_count: services
+            .configurations
+            .iter()
+            .map(|service| service.parse_issues.len())
+            .sum(),
     };
     Ok(PamAnalysis {
-        uid_min,
+        distribution,
+        uid_ranges,
         users,
         modules,
         services,
-        overview,
+        status,
     })
+}
+
+fn detect_distribution(root: &SystemRoot) -> Distribution {
+    let Ok(contents) = fs::read_to_string(root.os_release()) else {
+        return Distribution::Unknown;
+    };
+    let mut id = "";
+    let mut id_like = "";
+    for line in contents.lines() {
+        if let Some(value) = line.strip_prefix("ID=") {
+            id = value.trim_matches('"');
+        } else if let Some(value) = line.strip_prefix("ID_LIKE=") {
+            id_like = value.trim_matches('"');
+        }
+    }
+    if id == "arch" || id_like.split_whitespace().any(|value| value == "arch") {
+        Distribution::Arch
+    } else if matches!(id, "debian" | "kali")
+        || id_like.split_whitespace().any(|value| value == "debian")
+    {
+        Distribution::Debian
+    } else {
+        Distribution::Unknown
+    }
+}
+
+fn unavailable_module_findings(modules: &[crate::model::PamModuleInfo]) -> Vec<ModuleFinding> {
+    modules
+        .iter()
+        .filter(|module| module.state == ModuleState::Unavailable)
+        .flat_map(|module| {
+            module.references.iter().map(|reference| ModuleFinding {
+                severity: severity_for_control(&reference.control),
+                module: module.name.clone(),
+                service: reference.service.clone(),
+                management_group: reference.management_group,
+                control: reference.control.clone(),
+                suppress_missing_log: reference.suppress_missing_log,
+                line_number: reference.line_number,
+            })
+        })
+        .collect()
+}
+
+fn severity_for_control(control: &str) -> FindingSeverity {
+    match control {
+        "required" | "requisite" => FindingSeverity::Error,
+        "optional" => FindingSeverity::Information,
+        "sufficient" => FindingSeverity::Review,
+        _ => FindingSeverity::Review,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::severity_for_control;
+    use crate::model::FindingSeverity;
+
+    #[test]
+    fn unavailable_severity_respects_simple_controls() {
+        assert_eq!(severity_for_control("required"), FindingSeverity::Error);
+        assert_eq!(severity_for_control("requisite"), FindingSeverity::Error);
+        assert_eq!(
+            severity_for_control("optional"),
+            FindingSeverity::Information
+        );
+        assert_eq!(severity_for_control("sufficient"), FindingSeverity::Review);
+        assert_eq!(
+            severity_for_control("[success=ok default=ignore]"),
+            FindingSeverity::Review
+        );
+    }
 }

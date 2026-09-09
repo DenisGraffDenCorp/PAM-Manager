@@ -1,0 +1,51 @@
+# Реестр источников PAM Manager v0.1
+
+Этот файл перечисляет статические первичные источники, на которых основаны
+встроенные пояснения. PAM Manager не обращается к сети во время анализа.
+Короткий текст в UI является пересказом, а не цитатой. Если назначение не
+подтверждено источником, metadata явно содержит `Unverified` и показывает:
+`Назначение не подтверждено доступным источником.`
+
+## Source registry
+
+| ID / project | What it supports | Authoritative reference |
+|---|---|---|
+| Linux-PAM configuration | management groups, controls, `@include`, leading `-`, fallback `other` | [pam.conf syntax](https://github.com/linux-pam/linux-pam/blob/master/doc/man/pam.conf-syntax.xml) |
+| Linux-PAM modules | purpose of modules shipped by Linux-PAM | [upstream modules and manuals](https://github.com/linux-pam/linux-pam/tree/master/modules) |
+| shadow | meaning and defaults of UID ranges in `login.defs` | [login.defs(5)](https://man7.org/linux/man-pages/man5/login.defs.5.html) |
+| util-linux login | selection of `login` and `remote` (`login -h`) service names | [login.c](https://github.com/util-linux/util-linux/blob/master/login-utils/login.c) |
+| util-linux su/runuser | selection of `su`, `su-l`, `runuser`, `runuser-l` | [su-common.c](https://github.com/util-linux/util-linux/blob/master/login-utils/su-common.c) |
+| util-linux lastlog2 | purpose of `pam_lastlog2.so` | [pam_lastlog2](https://github.com/util-linux/util-linux/tree/master/pam_lastlog2) |
+| systemd | purpose of `pam_systemd.so` | [pam_systemd(8)](https://www.freedesktop.org/software/systemd/man/latest/pam_systemd.html) |
+| systemd | purpose of `pam_systemd_home.so` | [pam_systemd_home(8)](https://www.freedesktop.org/software/systemd/man/latest/pam_systemd_home.html) |
+| SDDM | `sddm`, `sddm-autologin`, `sddm-greeter` configurations | [upstream service templates](https://github.com/sddm/sddm/tree/develop/services) |
+| OpenSSH | PAM service name used by sshd when PAM is enabled | [auth-pam.c](https://github.com/openssh/openssh-portable/blob/master/auth-pam.c) |
+| sudo | default PAM service selection | [sudoers defaults source](https://github.com/sudo-project/sudo/blob/main/plugins/sudoers/defaults.c) |
+| Arch Linux | files supplied by Arch `pambase` | [official package file list](https://archlinux.org/packages/core/any/pambase/files/) |
+
+## Module metadata audit
+
+| Modules | Source | Confidence / scope |
+|---|---|---|
+| `pam_unix`, `pam_faillock`, `pam_env`, `pam_access`, `pam_limits`, `pam_nologin`, `pam_rootok`, `pam_permit`, `pam_deny`, `pam_succeed_if`, `pam_shells`, `pam_wheel`, `pam_time`, `pam_mkhomedir`, `pam_namespace`, `pam_keyinit`, `pam_loginuid` | Linux-PAM module manuals | verified, generic |
+| `pam_systemd` | systemd `pam_systemd(8)` | verified, generic |
+| `pam_systemd_home` | systemd `pam_systemd_home(8)` | verified, generic |
+| `pam_lastlog2` | util-linux upstream | verified, generic |
+| `pam_phone`, `pam_device` | none registered | explicitly unverified |
+| every other module | none registered | explicitly unverified; no inference from filename |
+
+## Service metadata audit
+
+| Service | Source | Confidence / scope |
+|---|---|---|
+| `login`, `remote` | util-linux `login.c` | verified, generic; `remote` is specifically the service selected in remote-host (`-h`) mode |
+| `su`, `su-l`, `runuser`, `runuser-l` | util-linux `su-common.c` | verified, generic |
+| `sddm`, `sddm-autologin`, `sddm-greeter` | SDDM service templates | verified, generic to SDDM |
+| `sshd` | OpenSSH `auth-pam.c` | verified when PAM support/use is enabled |
+| `sudo` | sudo upstream defaults | verified default; a build can override it |
+| `other` | Linux-PAM configuration manual | verified fallback semantics |
+| `system-auth`, `system-login`, `system-local-login`, `system-remote-login`, `system-services` | official Arch `pambase` file list plus locally parsed includes | verified as Arch package files only; Arch-specific |
+| `newusers`, `vlock`, `hyprlock`, `chfn`, `chsh`, `passwd`, `remote` on non-util-linux implementations, and every unknown name | no sufficiently specific registered source | explicitly unverified unless covered by a row above |
+
+The analyzer does not infer that a configuration file has been selected at
+runtime. It reports that the file exists and parses its direct contents.

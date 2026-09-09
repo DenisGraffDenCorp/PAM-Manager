@@ -1,3 +1,4 @@
+use crate::model::Distribution;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,15 +28,22 @@ pub struct SystemPackageOwnerResolver {
 }
 
 impl SystemPackageOwnerResolver {
-    pub fn detect(enabled: bool) -> Self {
+    pub fn detect(distribution: Distribution, enabled: bool) -> Self {
         let backend = if !enabled {
             Backend::None
-        } else if let Some(path) = find_executable("pacman") {
-            Backend::Pacman(path)
-        } else if let Some(path) = find_executable("dpkg-query") {
-            Backend::DpkgQuery(path)
         } else {
-            Backend::None
+            match distribution {
+                Distribution::Arch => find_executable("pacman")
+                    .map(Backend::Pacman)
+                    .unwrap_or(Backend::None),
+                Distribution::Debian => find_executable("dpkg-query")
+                    .map(Backend::DpkgQuery)
+                    .unwrap_or(Backend::None),
+                Distribution::Unknown => find_executable("pacman")
+                    .map(Backend::Pacman)
+                    .or_else(|| find_executable("dpkg-query").map(Backend::DpkgQuery))
+                    .unwrap_or(Backend::None),
+            }
         };
         Self { backend }
     }
@@ -61,7 +69,12 @@ impl PackageOwnerResolver for SystemPackageOwnerResolver {
 
 fn query_pacman(command: &Path, path: &Path) -> Ownership {
     // These flags only query pacman's local installed-package database.
-    match Command::new(command).args(["-Qqo"]).arg(path).output() {
+    match Command::new(command)
+        .env("LC_ALL", "C")
+        .args(["-Qqo"])
+        .arg(path)
+        .output()
+    {
         Ok(output) if output.status.success() => {
             let package = String::from_utf8_lossy(&output.stdout).trim().to_owned();
             if package.is_empty() {
@@ -73,14 +86,23 @@ fn query_pacman(command: &Path, path: &Path) -> Ownership {
                 }
             }
         }
-        Ok(_) => Ownership::Unowned,
+        Ok(output) => classify_failed_query(
+            &output.stderr,
+            "No package owns",
+            "pacman could not determine package ownership",
+        ),
         Err(error) => Ownership::Unknown(format!("unable to run pacman: {error}")),
     }
 }
 
 fn query_dpkg(command: &Path, path: &Path) -> Ownership {
     // dpkg-query -S searches the installed package database and is read-only.
-    match Command::new(command).arg("-S").arg(path).output() {
+    match Command::new(command)
+        .env("LC_ALL", "C")
+        .arg("-S")
+        .arg(path)
+        .output()
+    {
         Ok(output) if output.status.success() => {
             let line = String::from_utf8_lossy(&output.stdout);
             let Some((package, _)) = line.lines().next().and_then(|line| line.split_once(": "))
@@ -93,8 +115,26 @@ fn query_dpkg(command: &Path, path: &Path) -> Ownership {
                 package,
             }
         }
-        Ok(_) => Ownership::Unowned,
+        Ok(output) => classify_failed_query(
+            &output.stderr,
+            "no path found matching pattern",
+            "dpkg-query could not determine package ownership",
+        ),
         Err(error) => Ownership::Unknown(format!("unable to run dpkg-query: {error}")),
+    }
+}
+
+fn classify_failed_query(stderr: &[u8], unowned_marker: &str, fallback: &str) -> Ownership {
+    let stderr = String::from_utf8_lossy(stderr);
+    if stderr.contains(unowned_marker) {
+        Ownership::Unowned
+    } else {
+        let detail = stderr.trim();
+        Ownership::Unknown(if detail.is_empty() {
+            fallback.into()
+        } else {
+            format!("{fallback}: {detail}")
+        })
     }
 }
 
@@ -116,12 +156,28 @@ fn find_executable(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_pam_core_package;
+    use super::{classify_failed_query, is_pam_core_package, Ownership};
 
     #[test]
     fn recognizes_arch_and_debian_pam_packages() {
         assert!(is_pam_core_package("pam"));
         assert!(is_pam_core_package("libpam-modules:amd64"));
         assert!(!is_pam_core_package("pam-u2f"));
+    }
+
+    #[test]
+    fn failed_query_is_not_automatically_called_unowned() {
+        assert_eq!(
+            classify_failed_query(
+                b"error: No package owns /tmp/x\n",
+                "No package owns",
+                "failed"
+            ),
+            Ownership::Unowned
+        );
+        assert!(matches!(
+            classify_failed_query(b"database is locked", "No package owns", "failed"),
+            Ownership::Unknown(_)
+        ));
     }
 }

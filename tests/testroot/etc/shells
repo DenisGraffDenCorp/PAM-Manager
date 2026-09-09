@@ -1,0 +1,3 @@
+# Valid login shells in the fixture.
+/bin/bash
+/bin/zsh

@@ -1,3 +1,5 @@
 # Fixture value deliberately differs from the common fallback.
 UID_MIN 1500
 UID_MAX 60000
+SYS_UID_MIN 101
+SYS_UID_MAX 1499

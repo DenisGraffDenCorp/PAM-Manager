@@ -1,18 +1,23 @@
-use crate::model::UserInfo;
+use crate::model::{RangeSource, UidRanges, UserCategory, UserInfo};
 use crate::paths::SystemRoot;
 use crate::{ReadError, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-pub const FALLBACK_UID_MIN: u32 = 1000;
+const FALLBACK_UID_MIN: u32 = 1000;
+const FALLBACK_UID_MAX: u32 = 60000;
+const FALLBACK_SYS_UID_MIN: u32 = 101;
 
-pub fn read_users(root: &SystemRoot) -> Result<(u32, Vec<UserInfo>)> {
+pub fn read_users(root: &SystemRoot) -> Result<(UidRanges, Vec<UserInfo>)> {
     let passwd_path = root.passwd();
     let group_path = root.group();
-    let passwd = fs::read_to_string(&passwd_path).map_err(|e| ReadError::new(&passwd_path, e))?;
-    let group = fs::read_to_string(&group_path).map_err(|e| ReadError::new(&group_path, e))?;
+    let passwd =
+        fs::read_to_string(&passwd_path).map_err(|error| ReadError::new(&passwd_path, error))?;
+    let group =
+        fs::read_to_string(&group_path).map_err(|error| ReadError::new(&group_path, error))?;
     let groups = parse_groups(&group);
-    let uid_min = read_uid_min(root);
+    let ranges = read_uid_ranges(root);
+    let listed_shells = read_listed_shells(root);
 
     let mut users = passwd
         .lines()
@@ -23,37 +28,81 @@ pub fn read_users(root: &SystemRoot) -> Result<(u32, Vec<UserInfo>)> {
                 .iter()
                 .find(|(_, group)| group.gid == user.primary_gid)
                 .map(|(name, _)| name.clone());
-            user.interactive = user.uid >= uid_min && is_login_shell(&user.shell);
+            user.category = classify_uid(user.uid, &ranges);
+            user.shell_listed = listed_shells
+                .as_ref()
+                .map(|shells| shells.contains(user.shell.as_str()));
             user
         })
         .collect::<Vec<_>>();
-    users.sort_by(|a, b| a.username.cmp(&b.username));
-    Ok((uid_min, users))
+    users.sort_by(|a, b| a.uid.cmp(&b.uid).then_with(|| a.username.cmp(&b.username)));
+    Ok((ranges, users))
 }
 
-pub fn interactive_users(users: &[UserInfo]) -> Vec<UserInfo> {
-    users
-        .iter()
-        .filter(|user| user.interactive)
-        .cloned()
-        .collect()
-}
-
-fn read_uid_min(root: &SystemRoot) -> u32 {
+fn read_uid_ranges(root: &SystemRoot) -> UidRanges {
     let Ok(contents) = fs::read_to_string(root.login_defs()) else {
-        return FALLBACK_UID_MIN;
+        return fallback_ranges();
     };
-    contents
+    let values = contents
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .find_map(|line| {
+        .filter_map(|line| {
             let mut fields = line.split_whitespace();
-            (fields.next()? == "UID_MIN")
-                .then(|| fields.next()?.parse().ok())
-                .flatten()
+            Some((
+                fields.next()?.to_owned(),
+                fields.next()?.parse::<u32>().ok()?,
+            ))
         })
-        .unwrap_or(FALLBACK_UID_MIN)
+        .collect::<BTreeMap<_, _>>();
+    let regular_min = values.get("UID_MIN").copied().unwrap_or(FALLBACK_UID_MIN);
+    let regular_max = values.get("UID_MAX").copied().unwrap_or(FALLBACK_UID_MAX);
+    UidRanges {
+        regular_min,
+        regular_max,
+        system_min: values
+            .get("SYS_UID_MIN")
+            .copied()
+            .unwrap_or(FALLBACK_SYS_UID_MIN),
+        system_max: values
+            .get("SYS_UID_MAX")
+            .copied()
+            .unwrap_or_else(|| regular_min.saturating_sub(1)),
+        source: RangeSource::LoginDefs,
+    }
+}
+
+fn fallback_ranges() -> UidRanges {
+    UidRanges {
+        regular_min: FALLBACK_UID_MIN,
+        regular_max: FALLBACK_UID_MAX,
+        system_min: FALLBACK_SYS_UID_MIN,
+        system_max: FALLBACK_UID_MIN - 1,
+        source: RangeSource::FallbackDefaults,
+    }
+}
+
+fn read_listed_shells(root: &SystemRoot) -> Option<BTreeSet<String>> {
+    fs::read_to_string(root.shells()).ok().map(|contents| {
+        contents
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+fn classify_uid(uid: u32, ranges: &UidRanges) -> UserCategory {
+    if uid == 0 {
+        UserCategory::Root
+    } else if (ranges.regular_min..=ranges.regular_max).contains(&uid) {
+        UserCategory::RegularUidRange
+    } else if (ranges.system_min..=ranges.system_max).contains(&uid) {
+        UserCategory::SystemUidRange
+    } else {
+        UserCategory::OutsideConfiguredRanges
+    }
 }
 
 fn parse_passwd_line(line: &str) -> Option<UserInfo> {
@@ -69,13 +118,9 @@ fn parse_passwd_line(line: &str) -> Option<UserInfo> {
         home: fields[5].to_owned(),
         shell: fields[6].to_owned(),
         groups: Vec::new(),
-        interactive: false,
+        category: UserCategory::OutsideConfiguredRanges,
+        shell_listed: None,
     })
-}
-
-fn is_login_shell(shell: &str) -> bool {
-    let name = shell.rsplit('/').next().unwrap_or(shell);
-    !matches!(name, "nologin" | "false" | "sync" | "shutdown" | "halt")
 }
 
 #[derive(Debug)]
@@ -106,9 +151,35 @@ fn parse_groups(contents: &str) -> BTreeMap<String, Group> {
 fn groups_for_user(groups: &BTreeMap<String, Group>, username: &str, gid: u32) -> Vec<String> {
     groups
         .iter()
-        .filter(|(_, group)| group.gid == gid || group.members.iter().any(|m| m == username))
+        .filter(|(_, group)| {
+            group.gid == gid || group.members.iter().any(|member| member == username)
+        })
         .map(|(name, _)| name.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_uid;
+    use crate::model::{RangeSource, UidRanges, UserCategory};
+
+    #[test]
+    fn categories_describe_configured_ranges_not_runtime_behavior() {
+        let ranges = UidRanges {
+            regular_min: 1000,
+            regular_max: 60000,
+            system_min: 101,
+            system_max: 999,
+            source: RangeSource::LoginDefs,
+        };
+        assert_eq!(classify_uid(0, &ranges), UserCategory::Root);
+        assert_eq!(classify_uid(999, &ranges), UserCategory::SystemUidRange);
+        assert_eq!(classify_uid(1000, &ranges), UserCategory::RegularUidRange);
+        assert_eq!(
+            classify_uid(70000, &ranges),
+            UserCategory::OutsideConfiguredRanges
+        );
+    }
 }

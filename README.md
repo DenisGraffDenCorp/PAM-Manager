@@ -1,216 +1,215 @@
-# PAM Manager
+# PAM Manager v0.1
 
-PAM Manager — минималистичный Linux CLI для понятного анализа локальных
-пользователей, PAM-модулей и PAM-services. Он превращает содержимое системных
-файлов и package ownership в typed read-only модель, которую сможет напрямую
-использовать будущий GUI.
+PAM Manager — минималистичный CLI-анализатор Linux PAM. Он показывает локальные
+учётные записи, PAM-модули, конфигурации PAM-сервисов и проверяемые замечания,
+не выдавая наличие конфигурации за runtime-активность.
 
-Текущая версия — **PAM Manager v0.1**, законченный read-only анализатор PAM.
+Текущий milestone — **v0.1, законченный read-only analyzer**. Он поддерживает
+Arch Linux и Kali/Debian и не требует root для обычного анализа.
 
-> PAM Manager ничего не изменяет в /etc/pam.d, /etc/security или package
-> database, не устанавливает модули и не требует root.
+## Что означает read-only
 
-## Supported systems
+Analyzer не изменяет `/etc/pam.d`, `/etc/security`, `/etc/passwd`, package
+database, module binaries или выбранное через `--root` дерево; он не ставит
+пакеты и не исправляет PAM. Разрешены чтение и локальные ownership-запросы
+`pacman -Qqo` / `dpkg-query -S`.
 
-- Arch Linux (pacman ownership query);
-- Kali Linux и другие Debian-based системы (dpkg-query ownership query).
+Два явно отделённых исключения не меняют PAM:
 
-Проект собирается только для Linux. Анализ других package managers и необычных
-PAM layouts может вернуть Unknown; это намеренное безопасное поведение.
+- интерактивный выбор языка может записать собственный файл
+  `$XDG_CONFIG_HOME/pam-manager/config` (fallback `~/.config/pam-manager/config`);
+- отдельный `install.sh` устанавливает только binary PAM Manager в Cargo home.
 
-## Features
+## Возможности
 
-- интерактивное меню при запуске без команды;
-- обзор пользователей, модулей, services, backups и проблем;
-- interactive users с distribution-configurable UID_MIN;
-- полный список найденных PAM modules по умолчанию;
-- происхождение модулей: PAM Core, Packaged, Custom, Missing или Unknown;
-- состояния Installed + Used, Installed + Unused и Referenced + Missing;
-- package ownership через локальную package database без сети;
-- все активные PAM-services по одной строке и typed detail stack;
-- отдельный учёт .bak, .old, .orig, .pacnew, ~ и других строгих
-  backup/editor patterns;
-- короткий metadata catalog модулей и известных services;
-- стабильные таблицы без tabs, семантический цвет, --no-color и NO_COLOR;
-- анализ альтернативного filesystem tree через --root.
+- русский интерфейс по умолчанию и English через `--lang en` или меню;
+- все записи `/etc/passwd` с фактической UID-категорией из `/etc/login.defs`;
+- все найденные и прямо указанные PAM-модули, их path и package ownership;
+- состояния `В конфигурации`, `Нет прямых ссылок`, `Недоступен`, `Неизвестно`;
+- severity недоступного модуля с учётом простых PAM controls;
+- все primary PAM service configuration files и их typed stack;
+- отдельный список строго распознанных backup/editor/package-manager файлов;
+- source-backed RU/EN descriptions с источником в details;
+- multiline tables без потери длинных списков ссылок, без tabs;
+- `NO_COLOR`, `--no-color`, TTY-aware colors и alternative root.
 
-## Installation
+## Установка / обновление
 
-Нужен установленный Rust toolchain. Local installation не требует sudo:
+Нужен Rust с Cargo. Интерактивный installer не использует sudo, не запускает
+`pacman`/`apt install` и работает повторно:
 
-~~~bash
+```bash
+./install.sh
+```
+
+Он определяет Arch/Kali/Debian по `/etc/os-release`, проверяет окружение и для
+установки выполняет `cargo install --path . --force`. Если Cargo bin directory
+не находится в `PATH`, installer предложит — только после подтверждения —
+однократно добавить строку в `~/.bashrc` или `~/.zshrc`. English installer:
+
+```bash
+./install.sh --lang en
+```
+
+Ручной вариант:
+
+```bash
 cargo install --path .
-pam-manager
-~~~
+pam-manager --version
+```
 
-Cargo устанавливает binary в пользовательский каталог. Если команда не найдена,
-добавьте его в PATH:
+Если `~/.cargo/bin` не в `PATH`:
 
-~~~bash
+```bash
 export PATH="$HOME/.cargo/bin:$PATH"
-~~~
+```
 
-Добавьте эту строку в конфигурацию своего shell, чтобы сохранить настройку.
+## Использование
 
-## Basic usage
-
-~~~bash
-pam-manager
+```bash
+pam-manager                         # интерактивное меню
 pam-manager status
 pam-manager users
 pam-manager modules
+pam-manager module pam_unix.so
 pam-manager services
-~~~
+pam-manager service login
+pam-manager backups
+pam-manager --lang en status
+```
 
-### Interactive menu
+### Интерактивный интерфейс
 
-Запуск без аргументов открывает меню:
-
-~~~text
+```text
 PAM Manager v0.1
-Read-only Linux PAM analyzer
+Анализатор Linux PAM — только чтение
 
-  1  Overview
-  2  Users
-  3  PAM modules
-  4  PAM services
-  0  Exit
-~~~
+  1  Статус
+  2  Пользователи
+  3  PAM-модули
+  4  PAM-сервисы
+  5  Язык
+  0  Выход
+```
 
-В Users, PAM modules и PAM services строки пронумерованы. Номер открывает
-details, b возвращает назад, 0 завершает приложение.
+Номер строки открывает details. `b`/`B` возвращает назад, `q`/`Q` или `0`
+завершает работу. Смена языка в меню сохраняется, если app-owned config
+доступен для записи; ошибка сохранения не прерывает текущий запуск.
 
-### Non-interactive commands
+### Команды и фильтры
 
-~~~text
+```text
 pam-manager status
 pam-manager users [--all]
-pam-manager modules [--custom] [--used|--unused]
-                    [--origin ORIGIN] [--filter TEXT]
+pam-manager modules [--custom] [--referenced|--not-referenced]
+                    [--origin pam-core|packaged|custom|unavailable|unknown]
+                    [--filter TEXT]
 pam-manager module MODULE.so
 pam-manager services [--filter TEXT]
 pam-manager service SERVICE
 pam-manager backups
-~~~
+```
 
---no-color можно передать в любой позиции. При redirected stdout цвет
-автоматически отключается.
+`users --all` оставлен как совместимый alias: `users` уже показывает все
+локальные entries. Старые module filters `--used`/`--unused` принимаются как
+aliases, но UI не использует runtime-двусмысленные термины.
 
-## Module analysis
+## Пользователи
 
-pam-manager modules всегда показывает **все** обнаруженные module files и все
-referenced-but-missing modules. Фильтры только сужают явно запрошенный результат:
+`users` показывает все локальные записи `/etc/passwd`. Категории `Root`,
+`Regular UID range`, `System UID range` и `Outside configured ranges` относятся
+только к диапазонам `UID_*`/`SYS_UID_*` из `login.defs`; это не классификация
+«человек/сервис» и не признак возможности или частоты входа. Details отдельно
+показывают, указан ли shell в `/etc/shells` — также без вывода о доступности
+login, которую могут ограничивать PAM и состояние account.
 
-~~~bash
-pam-manager modules --custom
-pam-manager modules --used
-pam-manager modules --origin packaged
-pam-manager modules --filter phone
-pam-manager module pam_phone.so
-~~~
+## Анализ модулей
 
-Origin определяется ownership фактического файла, а не его именем:
+`pam-manager modules` всегда показывает полный список, без обязательного
+`--all`. Одна logical row может занимать несколько физических строк, поэтому
+каждый `REFERENCED IN` остаётся видимым даже в узком terminal.
 
-- PAM Core — файл принадлежит основному PAM package дистрибутива;
-- Packaged — файл принадлежит другому установленному package;
-- Custom — package manager подтвердил, что файл не принадлежит package;
-- Missing — active PAM config ссылается на отсутствующий .so;
-- Unknown — ownership невозможно определить достоверно.
+- `PAM Core`: local package database подтверждает основной PAM package;
+- `Packaged`: подтверждён другой установленный package;
+- `Custom / unmanaged`: package manager именно подтвердил отсутствие owner;
+- `Unknown`: ownership query недоступен или завершился неоднозначно;
+- `Unavailable`: config прямо ссылается на module, но analyzer не нашёл файл.
 
-## PAM service analysis
+`Referenced` означает только прямую ссылку в прочитанных PAM service configs.
+Это не доказывает, что модуль когда-либо выполнялся. Для runtime usage нужны
+logs, audit, tracing или instrumentation — в v0.1 их нет. Include graph не
+разворачивается рекурсивно.
 
-pam-manager services показывает все active files из /etc/pam.d одной строкой.
-Он не печатает сразу каждую stack line. Details структурируют service по AUTH,
-ACCOUNT, PASSWORD, SESSION и INCLUDES:
+Для недоступных `required`/`requisite` entries выводится серьёзная ошибка,
+`optional` — информация, а `sufficient` и extended control — `needs review`,
+поскольку упрощённая модель не доказывает итог PAM stack. Leading `-` перед
+management group хранится отдельно: он подавляет logging ошибки загрузки, но не
+превращает control в `optional`.
 
-~~~bash
-pam-manager service sddm
-pam-manager services --filter login
-pam-manager backups
-~~~
+## Конфигурации PAM-сервисов
 
-Очевидные backups и editor/package-manager artifacts не удаляются и не считаются
-active services.
+Файл `/etc/pam.d/<service>` содержит policy для service name, который выбирает
+PAM application. Его наличие не означает runtime activity. Details показывают
+`AUTH`, `ACCOUNT`, `PASSWORD`, `SESSION`, прямые `include`/`substack`, options и
+релевантные findings. PAM Manager не симулирует authentication result или
+порядок исполнения branches.
 
-## Alternative root
+Backup-like (`.bak`, `.old`, `~`), editor и package-manager (`.pacnew` и т.п.)
+файлы доступны в subsection/команде `backups`, но не смешиваются с primary
+configuration list. Эта классификация основана только на строгом filename
+pattern и не доказывает, что приложение никогда не выберет такое имя.
 
---root PATH анализирует альтернативное дерево только чтением:
+## Источники и provenance
 
-~~~bash
+Descriptions хранят RU/EN текст, source ID и scope вне renderer. Details
+показывают источник; неизвестное назначение остаётся явно неподтверждённым.
+Реестр и полный metadata audit: [docs/SOURCES.md](docs/SOURCES.md).
+
+## Advanced usage: alternative root
+
+```bash
 cargo run -- --root tests/testroot status
-cargo run -- services --root tests/testroot
-~~~
+cargo run -- --root /mnt/system modules
+```
 
-Для alternative root package ownership намеренно имеет значение Unknown,
-поскольку host package database не описывает файлы fixture/chroot. В tests
-ownership проверяется через fake resolver.
+Для alternative root ownership остаётся `Unknown`: host package database не
+описывает fixture/chroot. `tests/testroot` предназначен для tests, не для меню.
 
-## Safety model
+## Архитектура и разработка
 
-Normal analyzer path использует только чтение файлов, обход каталогов,
-canonicalize и два возможных subprocess query:
+Core collectors возвращают typed Rust structures; CLI только переводит и
+рендерит их. Будущий GUI сможет вызывать core без parsing CLI output. См.
+[ARCHITECTURE.md](ARCHITECTURE.md).
 
-~~~text
-pacman -Qqo FILE
-dpkg-query -S FILE
-~~~
-
-Обе команды читают локальную installed-package database. PAM Manager не
-использует сеть, sudo, chmod/chown, create/delete/rename, package installation,
-configuration writes или automatic fixes. forbid(unsafe_code) действует для
-library и binary.
-
-## Architecture
-
-Data collection, typed core model и terminal presentation разделены. Подробная
-карта находится в [ARCHITECTURE.md](ARCHITECTURE.md).
-
-## Development
-
-~~~bash
+```bash
 cargo run -- status
-cargo run -- users
-cargo run -- modules
-cargo run -- services
-~~~
-
-## Tests
-
-~~~bash
+cargo run -- --lang en modules
 cargo fmt --check
 cargo test
 cargo clippy --all-targets --all-features -- -D warnings
-~~~
+```
 
-tests/testroot и fake package resolver делают тесты независимыми от текущего
-Arch host.
+Tests используют alternative root и fake ownership resolver, поэтому не
+зависят от текущей Arch host system.
 
-## Known limitations
+## Ограничения
 
-- @include отображается отдельно, но v0.1 не исполняет и не разворачивает PAM
-  policy рекурсивно; usage отражает прямые references.
-- Строки с неизвестным синтаксисом не интерпретируются как достоверные entries.
-- Package ownership неизвестен без pacman/dpkg-query и для alternative root.
-- Точная display width редких wide/combining Unicode glyphs зависит от terminal;
-  ASCII и ANSI alignment поддерживаются без внешней crate.
-- Недоступный обязательный системный файл завершает анализ с contextual error,
-  а не с частично достоверным результатом.
+- найденная ссылка не является доказательством runtime execution;
+- include relationships показываются только напрямую, без recursive execution model;
+- extended control expressions сохраняются, но их actions не симулируются;
+- absolute module token сопоставляется с обнаруженным module filename; необычные
+  loader layouts могут остаться `Unavailable` или потребовать ручной проверки;
+- ownership неизвестен без подходящего package manager или при неоднозначной ошибке;
+- unknown service/module purpose не выводится из имени;
+- display width считается по Unicode scalar values без тяжёлой TUI dependency;
+- v0.1 не показывает sessions, login history или account lock state.
 
 ## Roadmap
 
-### v0.1
+- **v0.1:** read-only PAM analyzer (текущий milestone).
+- **Future v0.2:** device/USB inspection.
+- Позже: GUI, safe PAM configuration preview, VM-tested apply/rollback.
 
-- read-only PAM analyzer.
-
-### Future v0.2
-
-- device / USB inspection.
-
-### Later
-
-- GUI;
-- safe PAM configuration preview;
-- VM-tested apply/rollback.
-
-USB/FIDO2 inspection, GUI, PAM writes, auto-fix, active sessions и login history
-не реализованы в v0.1.
+Не реализованы: USB/FIDO2, GUI, PAM writes, automatic fixes, module installs,
+root/sudo helpers, daemon, telemetry, background monitoring, sessions/history и
+runtime tracing.

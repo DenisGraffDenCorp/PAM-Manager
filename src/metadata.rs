@@ -1,74 +1,469 @@
-pub const UNKNOWN_MODULE_DESCRIPTION: &str =
-    "Description unavailable. Inspect the owning package or module documentation.";
+use crate::model::Distribution;
 
-pub fn module_description(name: &str) -> &'static str {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourceId {
+    LinuxPamConfiguration,
+    LinuxPamModules,
+    SystemdPamSystemd,
+    SystemdPamSystemdHome,
+    UtilLinuxLogin,
+    UtilLinuxSu,
+    UtilLinuxLastlog2,
+    Sddm,
+    OpenSsh,
+    Sudo,
+    ShadowLoginDefs,
+    ArchPambase,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SourceRef {
+    pub id: SourceId,
+    pub title: &'static str,
+    pub project: &'static str,
+    pub url: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MetadataScope {
+    Generic,
+    ArchSpecific,
+    Unverified,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MetadataText {
+    pub ru: &'static str,
+    pub en: &'static str,
+    pub source: Option<SourceId>,
+    pub scope: MetadataScope,
+}
+
+impl MetadataText {
+    const fn verified(
+        ru: &'static str,
+        en: &'static str,
+        source: SourceId,
+        scope: MetadataScope,
+    ) -> Self {
+        Self {
+            ru,
+            en,
+            source: Some(source),
+            scope,
+        }
+    }
+
+    const fn unverified() -> Self {
+        Self {
+            ru: "Назначение не подтверждено доступным источником.",
+            en: "Purpose was not verified from an authoritative source.",
+            source: None,
+            scope: MetadataScope::Unverified,
+        }
+    }
+}
+
+pub const SOURCES: &[SourceRef] = &[
+    SourceRef {
+        id: SourceId::LinuxPamConfiguration,
+        title: "pam.conf(5) configuration syntax",
+        project: "Linux-PAM",
+        url: "https://github.com/linux-pam/linux-pam/blob/master/doc/man/pam.conf-syntax.xml",
+    },
+    SourceRef {
+        id: SourceId::LinuxPamModules,
+        title: "Linux-PAM module manuals",
+        project: "Linux-PAM",
+        url: "https://github.com/linux-pam/linux-pam/tree/master/modules",
+    },
+    SourceRef {
+        id: SourceId::SystemdPamSystemd,
+        title: "pam_systemd(8)",
+        project: "systemd",
+        url: "https://www.freedesktop.org/software/systemd/man/latest/pam_systemd.html",
+    },
+    SourceRef {
+        id: SourceId::SystemdPamSystemdHome,
+        title: "pam_systemd_home(8)",
+        project: "systemd",
+        url: "https://www.freedesktop.org/software/systemd/man/latest/pam_systemd_home.html",
+    },
+    SourceRef {
+        id: SourceId::UtilLinuxLogin,
+        title: "login PAM service selection",
+        project: "util-linux",
+        url: "https://github.com/util-linux/util-linux/blob/master/login-utils/login.c",
+    },
+    SourceRef {
+        id: SourceId::UtilLinuxSu,
+        title: "su and runuser PAM service selection",
+        project: "util-linux",
+        url: "https://github.com/util-linux/util-linux/blob/master/login-utils/su-common.c",
+    },
+    SourceRef {
+        id: SourceId::UtilLinuxLastlog2,
+        title: "pam_lastlog2",
+        project: "util-linux",
+        url: "https://github.com/util-linux/util-linux/tree/master/pam_lastlog2",
+    },
+    SourceRef {
+        id: SourceId::Sddm,
+        title: "SDDM PAM helper and service templates",
+        project: "SDDM",
+        url: "https://github.com/sddm/sddm/tree/develop/services",
+    },
+    SourceRef {
+        id: SourceId::OpenSsh,
+        title: "Portable OpenSSH PAM integration source",
+        project: "OpenSSH",
+        url: "https://github.com/openssh/openssh-portable/blob/master/auth-pam.c",
+    },
+    SourceRef {
+        id: SourceId::Sudo,
+        title: "sudo PAM defaults and installation documentation",
+        project: "sudo",
+        url: "https://github.com/sudo-project/sudo/blob/main/plugins/sudoers/defaults.c",
+    },
+    SourceRef {
+        id: SourceId::ShadowLoginDefs,
+        title: "login.defs(5)",
+        project: "shadow",
+        url: "https://man7.org/linux/man-pages/man5/login.defs.5.html",
+    },
+    SourceRef {
+        id: SourceId::ArchPambase,
+        title: "Arch Linux pambase package file list",
+        project: "Arch Linux",
+        url: "https://archlinux.org/packages/core/any/pambase/files/",
+    },
+];
+
+pub fn source(id: SourceId) -> &'static SourceRef {
+    SOURCES
+        .iter()
+        .find(|source| source.id == id)
+        .expect("every metadata SourceId must exist in SOURCES")
+}
+
+pub fn module_description(name: &str) -> MetadataText {
+    use MetadataScope::Generic;
+    use SourceId::{LinuxPamModules as Pam, SystemdPamSystemd, SystemdPamSystemdHome};
     match name {
-        "pam_unix.so" => "Authenticates local accounts using the system password database.",
-        "pam_faillock.so" => {
-            "Tracks failed authentication attempts and can lock accounts temporarily."
-        }
-        "pam_env.so" => "Sets environment variables for a PAM session.",
-        "pam_access.so" => "Applies login access rules from access.conf.",
-        "pam_limits.so" => "Applies resource limits when a user session starts.",
-        "pam_systemd.so" => "Registers user sessions with systemd-logind.",
-        "pam_systemd_home.so" => "Authenticates and activates systemd-homed user accounts.",
-        "pam_nologin.so" => "Blocks non-root logins while the system is in nologin mode.",
-        "pam_rootok.so" => "Succeeds when the authenticating process already runs as root.",
-        "pam_permit.so" => "Always succeeds; commonly used as an explicit permissive rule.",
-        "pam_deny.so" => "Always fails; commonly used as a final deny rule.",
-        "pam_succeed_if.so" => "Conditionally succeeds based on account attributes.",
-        "pam_shells.so" => "Checks that the user's shell is listed in /etc/shells.",
-        "pam_wheel.so" => "Restricts access according to membership in an administrative group.",
-        "pam_time.so" => "Applies time-based access rules.",
-        "pam_mkhomedir.so" => "Creates a user's home directory at session start when absent.",
-        "pam_namespace.so" => "Creates per-user or per-session mount namespaces.",
-        "pam_keyinit.so" => "Initializes a kernel keyring for the user session.",
-        "pam_loginuid.so" => "Sets the audit login UID for the session.",
-        "pam_lastlog2.so" => "Records and reports previous login information using lastlog2.",
-        "pam_phone.so" => {
-            "Custom USB-device authentication module developed for the PAM Manager project."
-        }
-        "pam_device.so" => {
-            "Custom device-authentication module developed for the PAM Manager project."
-        }
-        _ => UNKNOWN_MODULE_DESCRIPTION,
+        "pam_unix.so" => MetadataText::verified(
+            "Проверяет локальные учётные записи через системную базу паролей.",
+            "Checks local accounts through the system password database.",
+            Pam,
+            Generic,
+        ),
+        "pam_faillock.so" => MetadataText::verified(
+            "Учитывает неудачные попытки аутентификации и может временно блокировать учётную запись.",
+            "Tracks failed authentication attempts and can temporarily lock an account.",
+            Pam,
+            Generic,
+        ),
+        "pam_env.so" => MetadataText::verified(
+            "Устанавливает переменные окружения для PAM-сеанса.",
+            "Sets environment variables for a PAM session.",
+            Pam,
+            Generic,
+        ),
+        "pam_access.so" => MetadataText::verified(
+            "Применяет правила управления доступом из access.conf.",
+            "Applies access-control rules from access.conf.",
+            Pam,
+            Generic,
+        ),
+        "pam_limits.so" => MetadataText::verified(
+            "Применяет ограничения ресурсов при открытии сеанса.",
+            "Applies resource limits when a session is opened.",
+            Pam,
+            Generic,
+        ),
+        "pam_systemd.so" => MetadataText::verified(
+            "Регистрирует пользовательские сеансы в systemd-logind.",
+            "Registers user sessions with systemd-logind.",
+            SystemdPamSystemd,
+            Generic,
+        ),
+        "pam_systemd_home.so" => MetadataText::verified(
+            "Обслуживает аутентификацию и сеансы учётных записей systemd-homed.",
+            "Handles authentication and sessions for systemd-homed accounts.",
+            SystemdPamSystemdHome,
+            Generic,
+        ),
+        "pam_nologin.so" => MetadataText::verified(
+            "Ограничивает вход, когда система находится в режиме nologin.",
+            "Restricts login while the system is in nologin mode.",
+            Pam,
+            Generic,
+        ),
+        "pam_rootok.so" => MetadataText::verified(
+            "Возвращает успех, если реальный UID вызывающего процесса равен 0.",
+            "Returns success when the calling process has real UID 0.",
+            Pam,
+            Generic,
+        ),
+        "pam_permit.so" => MetadataText::verified(
+            "Безусловно возвращает успех.",
+            "Unconditionally returns success.",
+            Pam,
+            Generic,
+        ),
+        "pam_deny.so" => MetadataText::verified(
+            "Безусловно возвращает отказ.",
+            "Unconditionally returns failure.",
+            Pam,
+            Generic,
+        ),
+        "pam_succeed_if.so" => MetadataText::verified(
+            "Проверяет условия, основанные на свойствах учётной записи.",
+            "Tests conditions based on account properties.",
+            Pam,
+            Generic,
+        ),
+        "pam_shells.so" => MetadataText::verified(
+            "Проверяет наличие shell пользователя в /etc/shells.",
+            "Checks whether the user's shell is listed in /etc/shells.",
+            Pam,
+            Generic,
+        ),
+        "pam_wheel.so" => MetadataText::verified(
+            "Проверяет членство пользователя в заданной группе, по умолчанию wheel.",
+            "Checks membership in a configured group, wheel by default.",
+            Pam,
+            Generic,
+        ),
+        "pam_time.so" => MetadataText::verified(
+            "Применяет правила доступа по времени.",
+            "Applies time-based access rules.",
+            Pam,
+            Generic,
+        ),
+        "pam_mkhomedir.so" => MetadataText::verified(
+            "Создаёт отсутствующий домашний каталог при открытии сеанса.",
+            "Creates a missing home directory when a session is opened.",
+            Pam,
+            Generic,
+        ),
+        "pam_namespace.so" => MetadataText::verified(
+            "Настраивает отдельные mount namespaces для PAM-сеанса.",
+            "Sets up separate mount namespaces for a PAM session.",
+            Pam,
+            Generic,
+        ),
+        "pam_keyinit.so" => MetadataText::verified(
+            "Инициализирует kernel keyring для сеанса.",
+            "Initializes a kernel keyring for the session.",
+            Pam,
+            Generic,
+        ),
+        "pam_loginuid.so" => MetadataText::verified(
+            "Устанавливает audit login UID процесса.",
+            "Sets the process audit login UID.",
+            Pam,
+            Generic,
+        ),
+        "pam_lastlog2.so" => MetadataText::verified(
+            "Записывает и показывает сведения о предыдущем входе через lastlog2.",
+            "Records and displays previous-login information through lastlog2.",
+            SourceId::UtilLinuxLastlog2,
+            Generic,
+        ),
+        "pam_phone.so" | "pam_device.so" => MetadataText::unverified(),
+        _ => MetadataText::unverified(),
     }
 }
 
 pub fn module_configuration_references(name: &str) -> &'static [&'static str] {
     match name {
-        "pam_phone.so" => &["/etc/security/pam_phone.conf"],
-        "pam_device.so" => &["/etc/security/pam_device.conf"],
         "pam_access.so" => &["/etc/security/access.conf"],
         "pam_env.so" => &["/etc/security/pam_env.conf"],
         "pam_limits.so" => &["/etc/security/limits.conf"],
         "pam_time.so" => &["/etc/security/time.conf"],
         "pam_namespace.so" => &["/etc/security/namespace.conf"],
+        "pam_faillock.so" => &["/etc/security/faillock.conf"],
         _ => &[],
     }
 }
 
-pub fn service_description(name: &str) -> &'static str {
+pub fn service_description(name: &str, distribution: Distribution) -> MetadataText {
+    use MetadataScope::{ArchSpecific, Generic};
+    use SourceId::*;
     match name {
-        "login" => "Console login.",
-        "sddm" => "Graphical login through SDDM display manager.",
-        "sddm-autologin" => "Automatic graphical login through SDDM.",
-        "sddm-greeter" => "SDDM greeter session setup.",
-        "sshd" => "Remote login through OpenSSH.",
-        "sudo" => "Privilege elevation with sudo.",
-        "su" | "su-l" => "Switch to another user account.",
-        "passwd" | "chpasswd" => "Password changes.",
-        "chfn" => "Change user information.",
-        "chsh" => "Change login shell.",
-        "hyprlock" => "Screen unlock through Hyprlock.",
-        "system-auth" => "Shared system authentication policy.",
-        "system-login" => "Shared local login policy.",
-        "system-local-login" => "Shared local interactive login policy.",
-        "system-remote-login" => "Shared remote login policy.",
-        "system-services" => "Shared policy for system services.",
-        "remote" => "Generic remote login policy.",
-        "vlock" => "Virtual console locking.",
-        "pam_phone_test" | "pam_device" => "Custom/test PAM service.",
-        _ => "Unknown/custom PAM service.",
+        "login" => MetadataText::verified(
+            "Конфигурация, которую util-linux login выбирает в локальном режиме.",
+            "Configuration selected by util-linux login in local mode.",
+            UtilLinuxLogin,
+            Generic,
+        ),
+        "remote" => MetadataText::verified(
+            "PAM-конфигурация, которую util-linux login выбирает в режиме удалённого хоста (-h).",
+            "PAM configuration selected by util-linux login in remote-host mode (-h).",
+            UtilLinuxLogin,
+            Generic,
+        ),
+        "su" => MetadataText::verified(
+            "PAM-конфигурация util-linux su.",
+            "PAM configuration selected by util-linux su.",
+            UtilLinuxSu,
+            Generic,
+        ),
+        "su-l" => MetadataText::verified(
+            "PAM-конфигурация util-linux su при имитации login-shell.",
+            "PAM configuration selected by util-linux su when simulating a login shell.",
+            UtilLinuxSu,
+            Generic,
+        ),
+        "runuser" => MetadataText::verified(
+            "PAM-конфигурация util-linux runuser.",
+            "PAM configuration selected by util-linux runuser.",
+            UtilLinuxSu,
+            Generic,
+        ),
+        "runuser-l" => MetadataText::verified(
+            "PAM-конфигурация util-linux runuser при имитации login-shell.",
+            "PAM configuration selected by util-linux runuser when simulating a login shell.",
+            UtilLinuxSu,
+            Generic,
+        ),
+        "sddm" => MetadataText::verified(
+            "PAM-конфигурация обычного входа через SDDM.",
+            "PAM configuration for a regular SDDM login.",
+            Sddm,
+            Generic,
+        ),
+        "sddm-autologin" => MetadataText::verified(
+            "PAM-конфигурация автоматического входа SDDM.",
+            "PAM configuration for SDDM automatic login.",
+            Sddm,
+            Generic,
+        ),
+        "sddm-greeter" => MetadataText::verified(
+            "PAM-конфигурация сеанса SDDM greeter.",
+            "PAM configuration for the SDDM greeter session.",
+            Sddm,
+            Generic,
+        ),
+        "sshd" => MetadataText::verified(
+            "PAM-конфигурация OpenSSH server при включённой поддержке PAM.",
+            "PAM configuration for the OpenSSH server when PAM support is enabled.",
+            OpenSsh,
+            Generic,
+        ),
+        "sudo" => MetadataText::verified(
+            "PAM-конфигурация, которую sudo использует по умолчанию.",
+            "PAM configuration selected by sudo by default.",
+            Sudo,
+            Generic,
+        ),
+        "other" => MetadataText::verified(
+            "Резервные правила Linux-PAM для имени сервиса без собственной конфигурации.",
+            "Linux-PAM fallback rules for a service name without its own configuration.",
+            LinuxPamConfiguration,
+            Generic,
+        ),
+        "system-auth"
+        | "system-login"
+        | "system-local-login"
+        | "system-remote-login"
+        | "system-services"
+            if distribution == Distribution::Arch =>
+        {
+            MetadataText::verified(
+                "Файл PAM-конфигурации, поставляемый пакетом Arch Linux pambase.",
+                "PAM configuration file supplied by the Arch Linux pambase package.",
+                ArchPambase,
+                ArchSpecific,
+            )
+        }
+        _ => MetadataText::unverified(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{module_description, service_description, source, MetadataScope, SOURCES};
+    use crate::model::Distribution;
+
+    #[test]
+    fn every_verified_description_has_a_resolvable_source_and_two_languages() {
+        let modules = [
+            "pam_unix.so",
+            "pam_faillock.so",
+            "pam_env.so",
+            "pam_access.so",
+            "pam_limits.so",
+            "pam_systemd.so",
+            "pam_systemd_home.so",
+            "pam_nologin.so",
+            "pam_rootok.so",
+            "pam_permit.so",
+            "pam_deny.so",
+            "pam_succeed_if.so",
+            "pam_shells.so",
+            "pam_wheel.so",
+            "pam_time.so",
+            "pam_mkhomedir.so",
+            "pam_namespace.so",
+            "pam_keyinit.so",
+            "pam_loginuid.so",
+            "pam_lastlog2.so",
+            "pam_phone.so",
+            "unknown.so",
+        ];
+        let services = [
+            "login",
+            "remote",
+            "su",
+            "su-l",
+            "runuser",
+            "runuser-l",
+            "sddm",
+            "sddm-autologin",
+            "sddm-greeter",
+            "sshd",
+            "sudo",
+            "other",
+            "system-auth",
+            "unknown",
+        ];
+        for metadata in modules.into_iter().map(module_description).chain(
+            services
+                .into_iter()
+                .map(|name| service_description(name, Distribution::Arch)),
+        ) {
+            assert!(!metadata.ru.is_empty());
+            assert!(!metadata.en.is_empty());
+            match metadata.source {
+                Some(id) => assert_eq!(source(id).id, id),
+                None => assert_eq!(metadata.scope, MetadataScope::Unverified),
+            }
+        }
+        assert!(!SOURCES.is_empty());
+    }
+
+    #[test]
+    fn unknown_and_project_metadata_is_explicitly_unverified() {
+        for name in ["unknown.so", "pam_phone.so", "pam_device.so"] {
+            let metadata = module_description(name);
+            assert_eq!(metadata.scope, MetadataScope::Unverified);
+            assert!(metadata.source.is_none());
+        }
+        let metadata = service_description("made-up-service", Distribution::Unknown);
+        assert_eq!(metadata.scope, MetadataScope::Unverified);
+        assert!(metadata.source.is_none());
+    }
+
+    #[test]
+    fn arch_stack_metadata_is_platform_aware() {
+        assert_eq!(
+            service_description("system-auth", Distribution::Arch).scope,
+            MetadataScope::ArchSpecific
+        );
+        assert_eq!(
+            service_description("system-auth", Distribution::Debian).scope,
+            MetadataScope::Unverified
+        );
     }
 }

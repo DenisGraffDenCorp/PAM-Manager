@@ -20,6 +20,14 @@ impl Color {
         self.paint("31", text.as_ref())
     }
 
+    pub fn cyan(&self, text: impl AsRef<str>) -> String {
+        self.paint("36", text.as_ref())
+    }
+
+    pub fn dim(&self, text: impl AsRef<str>) -> String {
+        self.paint("2", text.as_ref())
+    }
+
     fn paint(&self, code: &str, text: &str) -> String {
         if self.enabled {
             format!("\u{1b}[{code}m{text}\u{1b}[0m")
@@ -114,7 +122,8 @@ fn column_widths(columns: &[Column], rows: &[Vec<String>], visible: &[usize]) ->
             let content_width = rows
                 .iter()
                 .filter_map(|row| row.get(*index))
-                .map(|cell| visible_width(cell))
+                .flat_map(|cell| cell.lines())
+                .map(visible_width)
                 .chain(std::iter::once(visible_width(columns[*index].heading)))
                 .max()
                 .unwrap_or(0);
@@ -130,31 +139,58 @@ fn total_width(widths: &[usize]) -> usize {
 }
 
 fn push_row(output: &mut String, cells: &[String], widths: &[usize]) {
-    for (index, (cell, width)) in cells.iter().zip(widths).enumerate() {
-        let cell = truncate(cell, *width);
-        output.push_str(&cell);
-        if index + 1 < cells.len() {
-            output.push_str(&" ".repeat(width.saturating_sub(visible_width(&cell)) + 2));
+    let wrapped = cells
+        .iter()
+        .zip(widths)
+        .map(|(cell, width)| wrap_cell(cell, *width))
+        .collect::<Vec<_>>();
+    let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+    for line_index in 0..height {
+        for (column_index, (lines, width)) in wrapped.iter().zip(widths).enumerate() {
+            let line = lines.get(line_index).map(String::as_str).unwrap_or("");
+            output.push_str(line);
+            if column_index + 1 < cells.len() {
+                output.push_str(&" ".repeat(width.saturating_sub(visible_width(line)) + 2));
+            }
         }
+        output.push('\n');
     }
-    output.push('\n');
 }
 
 pub fn visible_width(text: &str) -> usize {
     strip_ansi(text).chars().count()
 }
 
-fn truncate(text: &str, width: usize) -> String {
-    if visible_width(text) <= width {
-        return text.to_owned();
+fn wrap_cell(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    text.split('\n')
+        .flat_map(|line| wrap_line(line, width))
+        .collect()
+}
+
+fn wrap_line(line: &str, width: usize) -> Vec<String> {
+    if visible_width(line) <= width {
+        return vec![line.to_owned()];
     }
-    if width <= 1 {
-        return "…".chars().take(width).collect();
+    let mut remaining = strip_ansi(line).chars().collect::<Vec<_>>();
+    let mut lines = Vec::new();
+    while remaining.len() > width {
+        let break_at = remaining[..=width]
+            .iter()
+            .rposition(|character| character.is_whitespace())
+            .filter(|position| *position > 0)
+            .unwrap_or(width);
+        lines.push(remaining[..break_at].iter().collect());
+        remaining.drain(..break_at);
+        while remaining
+            .first()
+            .is_some_and(|character| character.is_whitespace())
+        {
+            remaining.remove(0);
+        }
     }
-    let plain = strip_ansi(text);
-    let mut truncated = plain.chars().take(width - 1).collect::<String>();
-    truncated.push('…');
-    truncated
+    lines.push(remaining.iter().collect());
+    lines
 }
 
 fn strip_ansi(text: &str) -> String {
@@ -182,7 +218,7 @@ mod tests {
     #[test]
     fn ansi_does_not_change_width() {
         let color = Color::new(true);
-        assert_eq!(visible_width(&color.green("Used")), 4);
+        assert_eq!(visible_width(&color.green("Referenced")), 10);
     }
 
     #[test]
@@ -190,8 +226,8 @@ mod tests {
         let rendered = table(
             &[Column::required("NAME"), Column::required("STATE")],
             &[
-                vec!["short".into(), "Used".into()],
-                vec!["a-very-long-name".into(), "Unused".into()],
+                vec!["short".into(), "Referenced".into()],
+                vec!["a-very-long-name".into(), "Not referenced".into()],
             ],
             80,
         );
@@ -201,10 +237,10 @@ mod tests {
             .map(|line| {
                 line.find(if line.starts_with("NAME") {
                     "STATE"
-                } else if line.contains("Unused") {
-                    "Unused"
+                } else if line.contains("Not referenced") {
+                    "Not referenced"
                 } else {
-                    "Used"
+                    "Referenced"
                 })
                 .unwrap()
             })
@@ -223,5 +259,49 @@ mod tests {
         );
         assert_eq!(rendered.lines().count(), 50);
         assert!(!rendered.contains("DESCRIPTION"));
+    }
+
+    #[test]
+    fn multiline_cells_create_aligned_continuation_rows() {
+        let rendered = table(
+            &[
+                Column::required("MODULE"),
+                Column::required("REFERENCED IN"),
+            ],
+            &[vec![
+                "pam_device.so".into(),
+                "login\nservice_two\nservice_three\nsu".into(),
+            ]],
+            80,
+        );
+        let lines = rendered.lines().collect::<Vec<_>>();
+        let reference_column = lines[0].find("REFERENCED IN").unwrap();
+        for value in ["login", "service_two", "service_three", "su"] {
+            let line = lines.iter().find(|line| line.contains(value)).unwrap();
+            assert_eq!(line.find(value).unwrap(), reference_column);
+        }
+    }
+
+    #[test]
+    fn wrapping_preserves_long_values_without_ellipsis() {
+        let value = "service-name-that-is-much-longer-than-the-column";
+        let rendered = table(
+            &[Column::required_with_max("REFERENCE", 12)],
+            &[vec![value.into()]],
+            12,
+        );
+        assert!(!rendered.contains('…'));
+        assert_eq!(rendered.lines().skip(1).collect::<String>(), value);
+    }
+
+    #[test]
+    fn wrapping_prefers_word_boundaries_for_descriptions() {
+        let rendered = table(
+            &[Column::required_with_max("PURPOSE", 12)],
+            &[vec!["regular SDDM login".into()]],
+            12,
+        );
+        assert!(rendered.lines().any(|line| line == "regular SDDM"));
+        assert!(rendered.lines().any(|line| line == "login"));
     }
 }

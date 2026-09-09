@@ -1,5 +1,35 @@
-use std::fmt;
+use crate::metadata::MetadataText;
 use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Distribution {
+    Arch,
+    Debian,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RangeSource {
+    LoginDefs,
+    FallbackDefaults,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UidRanges {
+    pub regular_min: u32,
+    pub regular_max: u32,
+    pub system_min: u32,
+    pub system_max: u32,
+    pub source: RangeSource,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserCategory {
+    Root,
+    RegularUidRange,
+    SystemUidRange,
+    OutsideConfiguredRanges,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UserInfo {
@@ -10,7 +40,8 @@ pub struct UserInfo {
     pub home: String,
     pub shell: String,
     pub groups: Vec<String>,
-    pub interactive: bool,
+    pub category: UserCategory,
+    pub shell_listed: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -22,21 +53,10 @@ pub enum PamStackKind {
     Include,
 }
 
-impl fmt::Display for PamStackKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Auth => "auth",
-            Self::Account => "account",
-            Self::Password => "password",
-            Self::Session => "session",
-            Self::Include => "include",
-        })
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PamStackEntry {
     pub kind: PamStackKind,
+    pub suppress_missing_log: bool,
     pub control: String,
     pub module: String,
     pub options: Vec<String>,
@@ -47,20 +67,35 @@ pub struct PamStackEntry {
 pub struct PamServiceInfo {
     pub name: String,
     pub path: PathBuf,
-    pub description: &'static str,
+    pub description: MetadataText,
     pub entries: Vec<PamStackEntry>,
+    pub parse_issues: Vec<PamParseIssue>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BackupFileInfo {
+pub struct PamParseIssue {
+    pub line_number: usize,
+    pub line: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdditionalFileKind {
+    BackupLike,
+    PackageManagerArtifact,
+    EditorArtifact,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdditionalPamFile {
     pub name: String,
     pub path: PathBuf,
+    pub kind: AdditionalFileKind,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ServiceInventory {
-    pub active: Vec<PamServiceInfo>,
-    pub backups: Vec<BackupFileInfo>,
+    pub configurations: Vec<PamServiceInfo>,
+    pub additional_files: Vec<AdditionalPamFile>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,39 +103,26 @@ pub enum ModuleOrigin {
     PamCore,
     Packaged,
     CustomUnmanaged,
-    Missing,
+    Unavailable,
     Unknown,
-}
-
-impl fmt::Display for ModuleOrigin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::PamCore => "PAM Core",
-            Self::Packaged => "Packaged",
-            Self::CustomUnmanaged => "Custom / unmanaged",
-            Self::Missing => "Missing",
-            Self::Unknown => "Unknown",
-        })
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ModuleState {
-    InstalledUsed,
-    InstalledUnused,
-    ReferencedMissing,
+    Referenced,
+    NotReferenced,
+    Unavailable,
     Unknown,
 }
 
-impl fmt::Display for ModuleState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::InstalledUsed => "Used",
-            Self::InstalledUnused => "Unused",
-            Self::ReferencedMissing => "Missing",
-            Self::Unknown => "Unknown",
-        })
-    }
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ModuleReference {
+    pub service: String,
+    pub service_path: PathBuf,
+    pub management_group: PamStackKind,
+    pub suppress_missing_log: bool,
+    pub control: String,
+    pub line_number: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -110,39 +132,45 @@ pub struct PamModuleInfo {
     pub origin: ModuleOrigin,
     pub package_owner: Option<String>,
     pub state: ModuleState,
-    pub used_by: Vec<String>,
-    pub description: &'static str,
+    pub references: Vec<ModuleReference>,
+    pub description: MetadataText,
     pub configuration_references: Vec<PathBuf>,
-    pub pam_references: Vec<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FindingLevel {
-    Warning,
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum FindingSeverity {
+    Information,
+    Review,
     Error,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Finding {
-    pub level: FindingLevel,
-    pub message: String,
+pub struct ModuleFinding {
+    pub severity: FindingSeverity,
+    pub module: String,
+    pub service: String,
+    pub management_group: PamStackKind,
+    pub control: String,
+    pub suppress_missing_log: bool,
+    pub line_number: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PamOverview {
-    pub interactive_users: usize,
-    pub modules: usize,
-    pub active_services: usize,
-    pub backups_ignored: usize,
+pub struct PamStatus {
+    pub local_accounts: usize,
+    pub modules_found: usize,
+    pub service_configurations: usize,
     pub project_modules: Vec<PamModuleInfo>,
-    pub findings: Vec<Finding>,
+    pub module_findings: Vec<ModuleFinding>,
+    pub parse_issue_count: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PamAnalysis {
-    pub uid_min: u32,
+    pub distribution: Distribution,
+    pub uid_ranges: UidRanges,
     pub users: Vec<UserInfo>,
     pub modules: Vec<PamModuleInfo>,
     pub services: ServiceInventory,
-    pub overview: PamOverview,
+    pub status: PamStatus,
 }

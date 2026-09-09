@@ -9,15 +9,20 @@
 
 ## Safety
 
-- Version v0.1 is strictly read-only.
+- Version v0.1 is read-only with respect to PAM, accounts, packages, module
+  binaries, security files, and every analyzed filesystem tree.
 - Never modify real PAM configuration and never add sudo/root operations or automatic fixes.
 - Never present unknown data as confirmed.
+- The only normal application write is its own language preference. `install.sh`
+  is a separate explicit installer for PAM Manager itself and never changes PAM.
 
 ## Architecture
 
 - Keep data collection separate from presentation.
 - The core library returns typed Rust structures; renderers only display them.
 - A future GUI must consume the core directly and must never parse CLI output.
+- Factual built-in descriptions require a registered authoritative source and
+  RU/EN text. Without one, metadata must say that purpose is unverified.
 
 ## Code quality
 
@@ -32,6 +37,11 @@
 - ANSI colors must not affect alignment.
 - Support `NO_COLOR` and `--no-color`.
 - Keep output readable with different username, module, service, and path lengths.
+- Russian is the default; every user-facing message also has an English form.
+- Say `Referenced`, not `Used`, for a direct configuration reference. Say
+  `PAM service configuration`, not `Active service`, without runtime evidence.
+- Multiline cells must preserve every list item; narrow terminals may hide only
+  secondary columns, never semantic rows or referenced service names.
 
 ## Platform support
 

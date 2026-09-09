@@ -1,8 +1,7 @@
 use crate::metadata::{module_configuration_references, module_description};
-use crate::model::{ModuleOrigin, ModuleState, PamModuleInfo, PamServiceInfo};
+use crate::model::{ModuleOrigin, ModuleReference, ModuleState, PamModuleInfo, PamServiceInfo};
 use crate::packages::{Ownership, PackageOwnerResolver};
 use crate::paths::SystemRoot;
-use crate::services::services_using_module;
 use crate::{ReadError, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -16,6 +15,7 @@ pub fn read_modules(
     resolver: &dyn PackageOwnerResolver,
 ) -> Result<Vec<PamModuleInfo>> {
     let files = discover_module_files(root)?;
+    let all_references = module_references(services);
     let mut modules = Vec::new();
     let mut installed_names = BTreeSet::new();
 
@@ -25,43 +25,44 @@ pub fn read_modules(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         installed_names.insert(name.clone());
-        let used_by = services_using_module(services, &name);
+        let references = all_references.get(&name).cloned().unwrap_or_default();
         let (origin, package_owner) = origin_for(resolver.owner_of(&path));
         modules.push(PamModuleInfo {
             description: module_description(&name),
-            configuration_references: configuration_paths(&name),
-            pam_references: pam_reference_paths(services, &name),
-            state: if used_by.is_empty() {
-                ModuleState::InstalledUnused
+            configuration_references: configuration_paths(&name, services),
+            state: if references.is_empty() {
+                ModuleState::NotReferenced
             } else {
-                ModuleState::InstalledUsed
+                ModuleState::Referenced
             },
             name,
             path: Some(root.display_path(&path)),
             origin,
             package_owner,
-            used_by,
+            references,
         });
     }
 
-    for (name, paths) in referenced_module_names(services) {
+    for (name, references) in all_references {
         if installed_names.contains(&name) {
             continue;
         }
-        let used_by = services_using_module(services, &name);
         modules.push(PamModuleInfo {
             description: module_description(&name),
-            configuration_references: configuration_paths(&name),
-            pam_references: paths,
+            configuration_references: configuration_paths(&name, services),
             name,
             path: None,
-            origin: ModuleOrigin::Missing,
+            origin: ModuleOrigin::Unavailable,
             package_owner: None,
-            state: ModuleState::ReferencedMissing,
-            used_by,
+            state: ModuleState::Unavailable,
+            references,
         });
     }
-    modules.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
+    modules.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.path.cmp(&right.path))
+    });
     Ok(modules)
 }
 
@@ -120,8 +121,8 @@ fn origin_for(ownership: Ownership) -> (ModuleOrigin, Option<String>) {
     }
 }
 
-fn referenced_module_names(services: &[PamServiceInfo]) -> BTreeMap<String, Vec<PathBuf>> {
-    let mut references = BTreeMap::<String, BTreeSet<PathBuf>>::new();
+fn module_references(services: &[PamServiceInfo]) -> BTreeMap<String, Vec<ModuleReference>> {
+    let mut references = BTreeMap::<String, Vec<ModuleReference>>::new();
     for service in services {
         for entry in &service.entries {
             let name = entry.module.rsplit('/').next().unwrap_or(&entry.module);
@@ -129,28 +130,43 @@ fn referenced_module_names(services: &[PamServiceInfo]) -> BTreeMap<String, Vec<
                 references
                     .entry(name.to_owned())
                     .or_default()
-                    .insert(service.path.clone());
+                    .push(ModuleReference {
+                        service: service.name.clone(),
+                        service_path: service.path.clone(),
+                        management_group: entry.kind,
+                        suppress_missing_log: entry.suppress_missing_log,
+                        control: entry.control.clone(),
+                        line_number: entry.line_number,
+                    });
             }
         }
     }
     references
-        .into_iter()
-        .map(|(name, paths)| (name, paths.into_iter().collect()))
-        .collect()
 }
 
-fn pam_reference_paths(services: &[PamServiceInfo], name: &str) -> Vec<PathBuf> {
-    referenced_module_names(services)
-        .remove(name)
-        .unwrap_or_default()
-}
-
-fn configuration_paths(name: &str) -> Vec<PathBuf> {
-    module_configuration_references(name)
+fn configuration_paths(name: &str, services: &[PamServiceInfo]) -> Vec<PathBuf> {
+    let mut paths = module_configuration_references(name)
         .iter()
         .map(Path::new)
         .map(Path::to_path_buf)
-        .collect()
+        .collect::<BTreeSet<_>>();
+    for service in services {
+        for entry in &service.entries {
+            if entry.module.rsplit('/').next().unwrap_or(&entry.module) != name {
+                continue;
+            }
+            for option in &entry.options {
+                let value = option
+                    .split_once('=')
+                    .map(|(_, value)| value)
+                    .unwrap_or(option);
+                if value.starts_with('/') {
+                    paths.insert(PathBuf::from(value));
+                }
+            }
+        }
+    }
+    paths.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -172,7 +188,7 @@ mod tests {
         assert_eq!(
             origin_for(Ownership::Owned {
                 package: "pam".into(),
-                pam_core: true
+                pam_core: true,
             })
             .0,
             ModuleOrigin::PamCore
