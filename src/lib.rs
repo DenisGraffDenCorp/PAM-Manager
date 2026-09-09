@@ -3,10 +3,13 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("pam-manager supports Linux only");
 
+pub mod analysis;
+pub mod metadata;
+pub mod model;
 pub mod modules;
+pub mod packages;
 pub mod paths;
 pub mod services;
-pub mod status;
 pub mod users;
 
 use std::fmt;
@@ -30,7 +33,12 @@ impl ReadError {
 
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "cannot read {}: {}", self.path.display(), self.source)
+        write!(
+            f,
+            "unable to read {}\nReason: {}",
+            self.path.display(),
+            self.source
+        )
     }
 }
 

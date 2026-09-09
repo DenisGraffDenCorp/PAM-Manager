@@ -28,12 +28,58 @@ impl SystemRoot {
         self.resolve("/etc/group")
     }
 
+    pub fn login_defs(&self) -> PathBuf {
+        self.resolve("/etc/login.defs")
+    }
+
     pub fn pam_dir(&self) -> PathBuf {
         self.resolve("/etc/pam.d")
     }
 
-    pub fn module_dir(&self) -> PathBuf {
-        self.resolve("/usr/lib/security")
+    pub fn module_dirs(&self) -> Vec<PathBuf> {
+        let mut directories = [
+            "/usr/lib/security",
+            "/usr/lib64/security",
+            "/lib/security",
+            "/lib64/security",
+        ]
+        .into_iter()
+        .map(|path| self.resolve(path))
+        .collect::<Vec<_>>();
+
+        // Debian multiarch keeps PAM modules below directories such as
+        // /usr/lib/x86_64-linux-gnu/security. Discover only this strict shape.
+        for base in ["/usr/lib", "/lib"] {
+            let base = self.resolve(base);
+            let Ok(entries) = std::fs::read_dir(base) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().ends_with("-linux-gnu") {
+                    let candidate = entry.path().join("security");
+                    if candidate.is_dir() {
+                        directories.push(candidate);
+                    }
+                }
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        directories.retain(|directory| seen.insert(directory.clone()));
+        directories
+    }
+
+    pub fn is_real_system(&self) -> bool {
+        self.root == Path::new("/")
+    }
+
+    pub fn display_path(&self, path: &Path) -> PathBuf {
+        if self.is_real_system() {
+            return path.to_path_buf();
+        }
+        path.strip_prefix(&self.root)
+            .map(|relative| Path::new("/").join(relative))
+            .unwrap_or_else(|_| path.to_path_buf())
     }
 }
 

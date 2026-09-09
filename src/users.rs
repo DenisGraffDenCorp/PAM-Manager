@@ -1,56 +1,81 @@
+use crate::model::UserInfo;
 use crate::paths::SystemRoot;
 use crate::{ReadError, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct User {
-    pub username: String,
-    pub uid: u32,
-    pub gid: u32,
-    pub home: String,
-    pub shell: String,
-    pub groups: Vec<String>,
-}
+pub const FALLBACK_UID_MIN: u32 = 1000;
 
-pub fn read_regular_users(root: &SystemRoot) -> Result<Vec<User>> {
+pub fn read_users(root: &SystemRoot) -> Result<(u32, Vec<UserInfo>)> {
     let passwd_path = root.passwd();
     let group_path = root.group();
     let passwd = fs::read_to_string(&passwd_path).map_err(|e| ReadError::new(&passwd_path, e))?;
     let group = fs::read_to_string(&group_path).map_err(|e| ReadError::new(&group_path, e))?;
     let groups = parse_groups(&group);
+    let uid_min = read_uid_min(root);
 
     let mut users = passwd
         .lines()
         .filter_map(parse_passwd_line)
-        .filter(|user| user.uid >= 1000 && is_login_shell(&user.shell))
         .map(|mut user| {
-            user.groups = groups_for_user(&groups, &user.username, user.gid);
+            user.groups = groups_for_user(&groups, &user.username, user.primary_gid);
+            user.primary_group = groups
+                .iter()
+                .find(|(_, group)| group.gid == user.primary_gid)
+                .map(|(name, _)| name.clone());
+            user.interactive = user.uid >= uid_min && is_login_shell(&user.shell);
             user
         })
         .collect::<Vec<_>>();
     users.sort_by(|a, b| a.username.cmp(&b.username));
-    Ok(users)
+    Ok((uid_min, users))
 }
 
-fn parse_passwd_line(line: &str) -> Option<User> {
+pub fn interactive_users(users: &[UserInfo]) -> Vec<UserInfo> {
+    users
+        .iter()
+        .filter(|user| user.interactive)
+        .cloned()
+        .collect()
+}
+
+fn read_uid_min(root: &SystemRoot) -> u32 {
+    let Ok(contents) = fs::read_to_string(root.login_defs()) else {
+        return FALLBACK_UID_MIN;
+    };
+    contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .find_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.next()? == "UID_MIN")
+                .then(|| fields.next()?.parse().ok())
+                .flatten()
+        })
+        .unwrap_or(FALLBACK_UID_MIN)
+}
+
+fn parse_passwd_line(line: &str) -> Option<UserInfo> {
     let fields = line.split(':').collect::<Vec<_>>();
     if fields.len() < 7 {
         return None;
     }
-    Some(User {
+    Some(UserInfo {
         username: fields[0].to_owned(),
         uid: fields[2].parse().ok()?,
-        gid: fields[3].parse().ok()?,
+        primary_gid: fields[3].parse().ok()?,
+        primary_group: None,
         home: fields[5].to_owned(),
         shell: fields[6].to_owned(),
         groups: Vec::new(),
+        interactive: false,
     })
 }
 
 fn is_login_shell(shell: &str) -> bool {
     let name = shell.rsplit('/').next().unwrap_or(shell);
-    !matches!(name, "nologin" | "false")
+    !matches!(name, "nologin" | "false" | "sync" | "shutdown" | "halt")
 }
 
 #[derive(Debug)]

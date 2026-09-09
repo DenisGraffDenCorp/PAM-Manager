@@ -1,0 +1,3 @@
+# Fixture value deliberately differs from the common fallback.
+UID_MIN 1500
+UID_MAX 60000

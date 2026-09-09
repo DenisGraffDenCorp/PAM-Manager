@@ -1,7 +1,9 @@
 # Test login service
 
-auth       required     pam_unix.so
-auth       optional     pam_phone.so debug
-account    required     pam_unix.so
-session    required     pam_unix.so
-
+auth       [success=ok default=bad] pam_unix.so try_first_pass
+auth       optional     pam_phone.so config=/etc/security/pam_phone.conf allow_unlisted
+auth       required     pam_missing.so very-long-option=value
+account    include      system-auth
+password   required     pam_unix.so
+session    optional     pam_keyinit.so force revoke
+@include common-session
