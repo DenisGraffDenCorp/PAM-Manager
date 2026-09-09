@@ -247,8 +247,8 @@ impl Translator {
 
     pub fn modules_preamble(self) -> &'static str {
         self.choose(
-            "PAM-модули\nДинамические библиотеки, на которые прямо ссылаются конфигурации PAM-сервисов.\n\nСостояние: В конфигурации · Нет прямых ссылок · Недоступен\nПроисхождение: PAM Core · Пакетный · Custom / unmanaged · Неизвестно",
-            "PAM modules\nShared libraries directly referenced by PAM service configurations.\n\nState: Referenced · Not referenced · Unavailable\nOrigin: PAM Core · Packaged · Custom / unmanaged · Unknown",
+            "PAM-модули\nТаблица сопоставляет найденные динамические библиотеки с прямыми ссылками из PAM-конфигураций.\n\nСостояние: В конфигурации · Нет прямых ссылок · Недоступен\nПроисхождение: PAM Core · Пакетный · Custom / unmanaged · Неизвестно",
+            "PAM modules\nThe table matches discovered shared libraries with direct references from PAM configurations.\n\nState: Referenced · Not referenced · Unavailable\nOrigin: PAM Core · Packaged · Custom / unmanaged · Unknown",
         )
     }
 
