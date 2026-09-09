@@ -1,4 +1,4 @@
-# Реестр источников PAM Manager v0.1
+# Реестр источников PAM Manager v0.2
 
 Этот файл перечисляет статические первичные источники, на которых основаны
 встроенные пояснения. PAM Manager не обращается к сети во время анализа.
@@ -22,6 +22,16 @@
 | OpenSSH | PAM service name used by sshd when PAM is enabled | [auth-pam.c](https://github.com/openssh/openssh-portable/blob/master/auth-pam.c) |
 | sudo | default PAM service selection | [sudoers defaults source](https://github.com/sudo-project/sudo/blob/main/plugins/sudoers/defaults.c) |
 | Arch Linux | files supplied by Arch `pambase` | [official package file list](https://archlinux.org/packages/core/any/pambase/files/) |
+| Linux kernel | USB descriptor/sysfs attributes and host topology fields | [stable sysfs ABI](https://www.kernel.org/doc/html/latest/admin-guide/abi-stable.html) |
+| Linux kernel | block layer and queue attributes | [block documentation](https://www.kernel.org/doc/html/latest/block/index.html) |
+| systemd | meaning and read-only query interface for udev properties | [udevadm(8)](https://www.freedesktop.org/software/systemd/man/latest/udevadm.html) |
+| systemd | construction of `/dev/disk/by-id`, `by-path`, `by-uuid` and related links | [60-persistent-storage.rules](https://github.com/systemd/systemd/blob/main/rules.d/60-persistent-storage.rules.in) |
+| util-linux | filesystem/partition signature probing and output caveats | [blkid(8)](https://man7.org/linux/man-pages/man8/blkid.8.html) |
+| util-linux | UUID/PARTUUID/LABEL addressing semantics | [mount(8)](https://man7.org/linux/man-pages/man8/mount.8.html) |
+| USB-IF | USB class-code names | [Defined Class Codes](https://usb.org/defined-class-codes) |
+| USB-IF | VID/PID, descriptors and string descriptor semantics | [USB specifications](https://www.usb.org/documents) |
+| FIDO Alliance | authenticator model and protected key operations | [FIDO specifications](https://fidoalliance.org/specifications/) |
+| NIST workshop paper | definition and evaluation concerns for PUFs | [PUF evaluation framework](https://csrc.nist.gov/csrc/media/events/workshop-on-cryptography-for-emerging-technologies/documents/abstracts/maiti_ceta_workshop_abstract_abhranil_maiti.pdf) |
 
 ## Module metadata audit
 
@@ -49,3 +59,21 @@
 
 The analyzer does not infer that a configuration file has been selected at
 runtime. It reports that the file exists and parses its direct contents.
+
+## Device interpretation audit
+
+| Fact/interpretation | Source | Confidence / scope |
+|---|---|---|
+| USB descriptor attributes, bus/device number and topology | Linux USB sysfs ABI + USB specification | verified for attributes exposed by the running kernel/device |
+| interface class names | USB-IF class codes | verified mapping; unknown codes stay unknown |
+| block size, removable/read-only and queue sector values | Linux block sysfs | verified local kernel state when readable |
+| `ID_*` properties and persistent symlink composition | systemd udev docs/rules | verified udev-derived data; not independent hardware proof |
+| filesystem UUID/LABEL and partition IDs | util-linux `blkid`/`mount` docs | verified metadata when probing succeeds; non-root cache limitations apply |
+| USB/storage serial and WWN as device-reported identifiers | USB descriptor + systemd storage rules | useful recognition signal; secrecy, uniqueness and anti-spoofing are not inferred |
+| `/dev/sdX`, USB bus/device number | Linux kernel enumeration | ephemeral host identifiers |
+| USB topology and `by-path` | Linux sysfs + systemd rules | host/port-dependent, not physical identity |
+| hardware-backed challenge-response | FIDO specifications | cryptographic category only; never inferred from Mass Storage class |
+| PUF | NIST research definition | capability must be documented for specific hardware; ordinary NAND/controller is not assumed to be a PUF |
+
+PAM Manager performs no network access at runtime. URLs are static provenance
+references, and UI wording is a concise paraphrase rather than copied text.

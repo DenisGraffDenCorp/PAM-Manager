@@ -1,6 +1,9 @@
 use crate::preferences::PreferenceStore;
 use crate::render::{table, Color, Column};
+use crate::{device_views, device_views::DeviceViewMode};
 use pam_manager::analysis::analyze;
+use pam_manager::device_model::{DeviceInfo, DeviceInventory};
+use pam_manager::devices::{collect_devices, refresh_device};
 use pam_manager::locale::{Language, Message, Translator};
 use pam_manager::metadata::{source, MetadataScope, MetadataText};
 use pam_manager::model::{
@@ -51,6 +54,8 @@ enum Command {
     Services { filter: Option<String> },
     Service(String),
     AdditionalFiles,
+    Devices { all: bool },
+    Device { id: String, mode: DeviceViewMode },
     Help,
     Version,
 }
@@ -99,22 +104,60 @@ pub fn run(args: Vec<String>) -> Result<(), CliError> {
     let color = Color::new(
         !options.no_color && env::var_os("NO_COLOR").is_none() && io::stdout().is_terminal(),
     );
-    let analysis = analyze(&SystemRoot::new(options.root)).map_err(|error| {
-        CliError::new(
-            language,
-            format!(
-                "{} {}\n{}: {}",
-                translator.choose("не удалось прочитать", "unable to read"),
-                error.path().display(),
-                translator.text(Message::Reason),
-                error.io_error()
-            ),
-        )
-    })?;
+    if let Command::Devices { all } = options.command {
+        let inventory = collect_devices(&SystemRoot::new(&options.root), all)
+            .map_err(|error| read_error(language, translator, error))?;
+        return print_view(device_views::devices_view(
+            &inventory,
+            all,
+            false,
+            translator,
+            terminal_width(),
+        ));
+    }
+    if let Command::Device { ref id, mode } = options.command {
+        let root = SystemRoot::new(&options.root);
+        let inventory = collect_devices(&root, true)
+            .map_err(|error| read_error(language, translator, error))?;
+        let device = all_devices(&inventory)
+            .into_iter()
+            .find(|device| device.scan_id == *id)
+            .ok_or_else(|| {
+                CliError::new(
+                    language,
+                    translator.choose(
+                        "устройство не обнаружено; обновите список",
+                        "device is no longer detected; refresh the list",
+                    ),
+                )
+            })?;
+        return print_view(device_views::device_detail(
+            device,
+            mode,
+            translator,
+            color,
+            terminal_width(),
+        ));
+    }
+    let analysis = analyze(&SystemRoot::new(&options.root))
+        .map_err(|error| read_error(language, translator, error))?;
 
     match options.command {
-        Command::Interactive => interactive(&analysis, language, color, &preferences),
-        Command::Status => print_view(status_view(&analysis, translator, color)),
+        Command::Interactive => interactive(
+            &analysis,
+            &SystemRoot::new(&options.root),
+            language,
+            color,
+            &preferences,
+        ),
+        Command::Status => print_view(status_view(
+            &analysis,
+            collect_devices(&SystemRoot::new(&options.root), false)
+                .ok()
+                .map(|inventory| inventory.devices.len()),
+            translator,
+            color,
+        )),
         Command::Users => print_view(users_view(&analysis, false, translator)),
         Command::Modules(filters) => {
             validate_origin(&filters, translator)
@@ -143,8 +186,27 @@ pub fn run(args: Vec<String>) -> Result<(), CliError> {
             color,
         )),
         Command::AdditionalFiles => print_view(additional_files_view(&analysis, translator, color)),
-        Command::Help | Command::Version => unreachable!(),
+        Command::Devices { .. } | Command::Device { .. } | Command::Help | Command::Version => {
+            unreachable!()
+        }
     }
+}
+
+fn read_error(
+    language: Language,
+    translator: Translator,
+    error: pam_manager::ReadError,
+) -> CliError {
+    CliError::new(
+        language,
+        format!(
+            "{} {}\n{}: {}",
+            translator.choose("не удалось прочитать", "unable to read"),
+            error.path().display(),
+            translator.text(Message::Reason),
+            error.io_error()
+        ),
+    )
 }
 
 fn print_view(view: String) -> Result<(), CliError> {
@@ -242,6 +304,9 @@ fn parse_command(args: &[String], translator: Translator) -> Result<Command, Str
         }),
         "service" => Ok(Command::Service(single_value(args, "service", translator)?)),
         "backups" if args.len() == 1 => Ok(Command::AdditionalFiles),
+        "devices" if args.len() == 1 => Ok(Command::Devices { all: false }),
+        "devices" if args.len() == 2 && args[1] == "--all" => Ok(Command::Devices { all: true }),
+        "device" => parse_device_command(args, translator),
         "help" if args.len() == 1 => Ok(Command::Help),
         "version" if args.len() == 1 => Ok(Command::Version),
         value => Err(format!(
@@ -250,6 +315,30 @@ fn parse_command(args: &[String], translator: Translator) -> Result<Command, Str
             translator.help()
         )),
     }
+}
+
+fn parse_device_command(args: &[String], translator: Translator) -> Result<Command, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!(
+            "device: {}",
+            translator.text(Message::MissingValue)
+        ));
+    }
+    let mode = match args.get(2).map(String::as_str) {
+        None => DeviceViewMode::Normal,
+        Some("--raw") => DeviceViewMode::Raw,
+        Some("--security") => DeviceViewMode::Security,
+        Some(argument) => {
+            return Err(format!(
+                "{} '{argument}'",
+                translator.text(Message::UnexpectedArgument)
+            ))
+        }
+    };
+    Ok(Command::Device {
+        id: args[1].clone(),
+        mode,
+    })
 }
 
 fn single_value(args: &[String], command: &str, translator: Translator) -> Result<String, String> {
@@ -349,6 +438,7 @@ fn validate_origin(filters: &ModuleFilters, translator: Translator) -> Result<()
 
 fn interactive(
     analysis: &PamAnalysis,
+    root: &SystemRoot,
     initial_language: Language,
     color: Color,
     preferences: &PreferenceStore,
@@ -359,7 +449,17 @@ fn interactive(
         println!("{}", translator.menu());
         let selection = normalized_prompt(translator.text(Message::Choose), language)?;
         match selection.as_str() {
-            "1" => pause_view(&status_view(analysis, translator, color), language)?,
+            "1" => pause_view(
+                &status_view(
+                    analysis,
+                    collect_devices(root, false)
+                        .ok()
+                        .map(|inventory| inventory.devices.len()),
+                    translator,
+                    color,
+                ),
+                language,
+            )?,
             "2" => {
                 if interactive_users(analysis, translator)? {
                     return Ok(());
@@ -375,7 +475,12 @@ fn interactive(
                     return Ok(());
                 }
             }
-            "5" => match select_language(language)? {
+            "5" => {
+                if interactive_devices(root, translator, color)? {
+                    return Ok(());
+                }
+            }
+            "6" => match select_language(language)? {
                 LanguageMenuResult::Selected(selected) => {
                     language = selected;
                     if preferences.save(selected).is_err() {
@@ -391,6 +496,82 @@ fn interactive(
             "0" | "q" | "quit" => return Ok(()),
             _ => println!("{}\n", translator.text(Message::InvalidChoice)),
         }
+    }
+}
+
+fn interactive_devices(
+    root: &SystemRoot,
+    translator: Translator,
+    color: Color,
+) -> Result<bool, CliError> {
+    let mut include_all = false;
+    loop {
+        let inventory = collect_devices(root, include_all)
+            .map_err(|error| read_error(translator.language(), translator, error))?;
+        println!(
+            "\n{}",
+            device_views::devices_view(&inventory, include_all, true, translator, terminal_width())
+        );
+        let prompt_text = translator.choose(
+            "\nНомер устройства, r — обновить, a — все объекты, b — назад, 0 — выход: ",
+            "\nDevice number, r refresh, a all objects, b back, 0 exit: ",
+        );
+        let selection = normalized_prompt(prompt_text, translator.language())?;
+        match selection.as_str() {
+            "r" | "refresh" => continue,
+            "a" | "all" => {
+                include_all = !include_all;
+                continue;
+            }
+            "b" => return Ok(false),
+            "0" | "q" | "quit" => return Ok(true),
+            _ => {}
+        }
+        let Ok(index) = selection.parse::<usize>() else {
+            continue;
+        };
+        let listed = all_devices_for_mode(&inventory, include_all);
+        let Some(selected) = listed.get(index.saturating_sub(1)) else {
+            continue;
+        };
+        let scan_id = selected.scan_id.clone();
+        match refresh_device(root, &scan_id, include_all)
+            .map_err(|error| read_error(translator.language(), translator, error))?
+        {
+            Some(device) => pause_view(
+                &device_views::device_detail(
+                    &device,
+                    DeviceViewMode::Normal,
+                    translator,
+                    color,
+                    terminal_width(),
+                ),
+                translator.language(),
+            )?,
+            None => println!(
+                "\n{}\n",
+                translator.choose(
+                    "Устройство больше не обнаружено. Обновите список.",
+                    "The device is no longer detected. Refresh the list."
+                )
+            ),
+        }
+    }
+}
+
+fn all_devices(inventory: &DeviceInventory) -> Vec<&DeviceInfo> {
+    inventory
+        .devices
+        .iter()
+        .chain(inventory.hidden_supported_objects.iter())
+        .collect()
+}
+
+fn all_devices_for_mode(inventory: &DeviceInventory, include_all: bool) -> Vec<&DeviceInfo> {
+    if include_all {
+        all_devices(inventory)
+    } else {
+        inventory.devices.iter().collect()
     }
 }
 
@@ -529,7 +710,12 @@ fn terminal_width() -> usize {
         .unwrap_or(120)
 }
 
-fn status_view(analysis: &PamAnalysis, translator: Translator, color: Color) -> String {
+fn status_view(
+    analysis: &PamAnalysis,
+    detected_device_count: Option<usize>,
+    translator: Translator,
+    color: Color,
+) -> String {
     let status = &analysis.status;
     let mut output = format!(
         "{}\n\n{}\n  {:<30} {}\n\n{}\n  {:<30} {}\n  {:<30} {}\n",
@@ -554,7 +740,15 @@ fn status_view(analysis: &PamAnalysis, translator: Translator, color: Color) -> 
             styled_state(module, analysis, translator, color)
         ));
     }
-    output.push_str(&format!("\n{}\n", translator.text(Message::Findings)));
+    output.push_str(&format!(
+        "\n{}\n  {:<30} {}\n\n{}\n",
+        translator.choose("Устройства", "Devices"),
+        translator.choose("Обнаруженные устройства", "Detected devices"),
+        detected_device_count
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| translator.text(Message::Unavailable).into()),
+        translator.text(Message::Findings),
+    ));
     if status.module_findings.is_empty() && status.parse_issue_count == 0 {
         output.push_str(&format!(
             "  {}\n",

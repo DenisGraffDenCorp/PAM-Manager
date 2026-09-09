@@ -48,6 +48,23 @@ check_environment() {
         *":$bin_dir:"*) say "  PATH: $bin_dir доступен" "  PATH: $bin_dir is present" ;;
         *) say "  PATH: $bin_dir отсутствует" "  PATH: $bin_dir is missing" ;;
     esac
+    printf '\n'
+    say "Инструменты Device Inspector" "Device Inspector tools"
+    check_tool udevadm "recommended"
+    check_tool blkid "optional"
+    check_tool lsblk "optional"
+    check_tool lsusb "optional"
+    check_tool bluetoothctl "optional"
+}
+
+check_tool() {
+    local name="$1" importance="$2"
+    if command -v "$name" >/dev/null 2>&1; then
+        say "  $name: доступен" "  $name: available"
+    else
+        say "  $name: недоступен ($importance; installer ничего не устанавливает)" \
+            "  $name: unavailable ($importance; the installer installs nothing automatically)"
+    fi
 }
 
 offer_path_update() {

@@ -44,6 +44,38 @@ impl SystemRoot {
         self.resolve("/etc/pam.d")
     }
 
+    pub fn sys_usb_devices(&self) -> PathBuf {
+        self.resolve("/sys/bus/usb/devices")
+    }
+
+    pub fn sys_class_block(&self) -> PathBuf {
+        self.resolve("/sys/class/block")
+    }
+
+    pub fn sys_class_net(&self) -> PathBuf {
+        self.resolve("/sys/class/net")
+    }
+
+    pub fn sys_class_input(&self) -> PathBuf {
+        self.resolve("/sys/class/input")
+    }
+
+    pub fn sys_class_sound(&self) -> PathBuf {
+        self.resolve("/sys/class/sound")
+    }
+
+    pub fn proc_self_mountinfo(&self) -> PathBuf {
+        self.resolve("/proc/self/mountinfo")
+    }
+
+    pub fn dev_disk(&self) -> PathBuf {
+        self.resolve("/dev/disk")
+    }
+
+    pub fn dev_node(&self, name: &str) -> PathBuf {
+        self.resolve(Path::new("/dev").join(name))
+    }
+
     pub fn module_dirs(&self) -> Vec<PathBuf> {
         let mut directories = [
             "/usr/lib/security",

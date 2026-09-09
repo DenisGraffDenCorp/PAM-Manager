@@ -14,6 +14,16 @@ pub enum SourceId {
     Sudo,
     ShadowLoginDefs,
     ArchPambase,
+    LinuxUsbSysfs,
+    LinuxBlockSysfs,
+    SystemdUdevadm,
+    SystemdPersistentStorage,
+    UtilLinuxBlkid,
+    UtilLinuxMount,
+    UsbIfClassCodes,
+    UsbSpecification,
+    FidoAuthenticator,
+    NistPuf,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -137,7 +147,94 @@ pub const SOURCES: &[SourceRef] = &[
         project: "Arch Linux",
         url: "https://archlinux.org/packages/core/any/pambase/files/",
     },
+    SourceRef {
+        id: SourceId::LinuxUsbSysfs,
+        title: "USB sysfs ABI",
+        project: "Linux kernel",
+        url: "https://www.kernel.org/doc/html/latest/admin-guide/abi-stable.html",
+    },
+    SourceRef {
+        id: SourceId::LinuxBlockSysfs,
+        title: "Block device sysfs ABI",
+        project: "Linux kernel",
+        url: "https://www.kernel.org/doc/html/latest/block/index.html",
+    },
+    SourceRef {
+        id: SourceId::SystemdUdevadm,
+        title: "udevadm(8)",
+        project: "systemd",
+        url: "https://www.freedesktop.org/software/systemd/man/latest/udevadm.html",
+    },
+    SourceRef {
+        id: SourceId::SystemdPersistentStorage,
+        title: "Persistent storage naming rules",
+        project: "systemd",
+        url: "https://github.com/systemd/systemd/blob/main/rules.d/60-persistent-storage.rules.in",
+    },
+    SourceRef {
+        id: SourceId::UtilLinuxBlkid,
+        title: "blkid(8)",
+        project: "util-linux",
+        url: "https://man7.org/linux/man-pages/man8/blkid.8.html",
+    },
+    SourceRef {
+        id: SourceId::UtilLinuxMount,
+        title: "mount(8) device identifiers",
+        project: "util-linux",
+        url: "https://man7.org/linux/man-pages/man8/mount.8.html",
+    },
+    SourceRef {
+        id: SourceId::UsbIfClassCodes,
+        title: "Defined USB class codes",
+        project: "USB-IF",
+        url: "https://usb.org/defined-class-codes",
+    },
+    SourceRef {
+        id: SourceId::UsbSpecification,
+        title: "USB specifications",
+        project: "USB-IF",
+        url: "https://www.usb.org/documents",
+    },
+    SourceRef {
+        id: SourceId::FidoAuthenticator,
+        title: "FIDO authenticator security requirements",
+        project: "FIDO Alliance",
+        url: "https://fidoalliance.org/specifications/",
+    },
+    SourceRef {
+        id: SourceId::NistPuf,
+        title: "Framework for evaluation of physical unclonable functions",
+        project: "NIST",
+        url: "https://csrc.nist.gov/csrc/media/events/workshop-on-cryptography-for-emerging-technologies/documents/abstracts/maiti_ceta_workshop_abstract_abhranil_maiti.pdf",
+    },
 ];
+
+pub fn usb_class_name(class: u8) -> Option<MetadataText> {
+    use MetadataScope::Generic;
+    let (ru, en) = match class {
+        0x01 => ("Аудио", "Audio"),
+        0x02 => ("Связь и управление CDC", "Communications and CDC control"),
+        0x03 => ("Устройство ввода HID", "HID input device"),
+        0x06 => ("Изображения", "Image"),
+        0x07 => ("Принтер", "Printer"),
+        0x08 => ("Накопитель", "Mass Storage"),
+        0x09 => ("USB-концентратор", "USB hub"),
+        0x0a => ("Данные CDC", "CDC data"),
+        0x0b => ("Смарт-карта", "Smart Card"),
+        0x0e => ("Видео", "Video"),
+        0xe0 => ("Беспроводной контроллер", "Wireless controller"),
+        0xef => ("Составное устройство", "Miscellaneous device"),
+        0xfe => ("Прикладной класс", "Application-specific"),
+        0xff => ("Класс производителя", "Vendor-specific"),
+        _ => return None,
+    };
+    Some(MetadataText::verified(
+        ru,
+        en,
+        SourceId::UsbIfClassCodes,
+        Generic,
+    ))
+}
 
 pub fn source(id: SourceId) -> &'static SourceRef {
     SOURCES
@@ -383,7 +480,10 @@ pub fn service_description(name: &str, distribution: Distribution) -> MetadataTe
 
 #[cfg(test)]
 mod tests {
-    use super::{module_description, service_description, source, MetadataScope, SOURCES};
+    use super::{
+        module_description, service_description, source, usb_class_name, MetadataScope, SourceId,
+        SOURCES,
+    };
     use crate::model::Distribution;
 
     #[test]
@@ -465,5 +565,30 @@ mod tests {
             service_description("system-auth", Distribution::Debian).scope,
             MetadataScope::Unverified
         );
+    }
+
+    #[test]
+    fn device_metadata_sources_resolve_and_usb_class_text_is_bilingual() {
+        for id in [
+            SourceId::LinuxUsbSysfs,
+            SourceId::LinuxBlockSysfs,
+            SourceId::SystemdUdevadm,
+            SourceId::SystemdPersistentStorage,
+            SourceId::UtilLinuxBlkid,
+            SourceId::UtilLinuxMount,
+            SourceId::UsbIfClassCodes,
+            SourceId::UsbSpecification,
+            SourceId::FidoAuthenticator,
+            SourceId::NistPuf,
+        ] {
+            assert_eq!(source(id).id, id);
+        }
+        for class in [0x01, 0x03, 0x08, 0x0b, 0xff] {
+            let metadata = usb_class_name(class).unwrap();
+            assert!(!metadata.ru.is_empty());
+            assert!(!metadata.en.is_empty());
+            assert_eq!(metadata.source, Some(SourceId::UsbIfClassCodes));
+        }
+        assert!(usb_class_name(0x42).is_none());
     }
 }

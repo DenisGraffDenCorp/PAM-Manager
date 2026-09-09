@@ -226,8 +226,8 @@ impl Translator {
 
     pub fn menu(self) -> &'static str {
         self.choose(
-            "PAM Manager v0.1\nАнализатор Linux PAM — только чтение\n\n  1  Статус\n  2  Пользователи\n  3  PAM-модули\n  4  PAM-сервисы\n  5  Язык\n  0  Выход\n",
-            "PAM Manager v0.1\nRead-only Linux PAM analyzer\n\n  1  Status\n  2  Users\n  3  PAM modules\n  4  PAM services\n  5  Language\n  0  Exit\n",
+            "PAM Manager v0.2\nАнализ Linux PAM и устройств — только чтение\n\n  1  Статус\n  2  Пользователи\n  3  PAM-модули\n  4  PAM-сервисы\n  5  Устройства\n  6  Язык\n  0  Выход\n",
+            "PAM Manager v0.2\nRead-only Linux PAM and device analyzer\n\n  1  Status\n  2  Users\n  3  PAM modules\n  4  PAM services\n  5  Devices\n  6  Language\n  0  Exit\n",
         )
     }
 
@@ -388,7 +388,7 @@ impl FindingGroupLabel for ModuleFinding {
     }
 }
 
-const HELP_RU: &str = "PAM Manager v0.1 — анализатор Linux PAM только для чтения
+const HELP_RU: &str = "PAM Manager v0.2 — анализатор Linux PAM и устройств только для чтения
 
 Использование: pam-manager [ПАРАМЕТРЫ] [КОМАНДА]
 
@@ -400,6 +400,8 @@ const HELP_RU: &str = "PAM Manager v0.1 — анализатор Linux PAM то�
   services [--filter ТЕКСТ]      Конфигурации PAM-сервисов
   service <ИМЯ>                  Подробности о конфигурации
   backups                        Дополнительные backup/package/editor файлы
+  devices [--all]                Обнаруженные физические устройства
+  device <ID> [--raw|--security] Подробности и оценка идентификаторов
 
 Фильтры модулей:
   --custom  --referenced  --not-referenced
@@ -415,7 +417,7 @@ const HELP_RU: &str = "PAM Manager v0.1 — анализатор Linux PAM то�
 
 Без команды открывается интерактивный интерфейс.";
 
-const HELP_EN: &str = "PAM Manager v0.1 — read-only Linux PAM analyzer
+const HELP_EN: &str = "PAM Manager v0.2 — read-only Linux PAM and device analyzer
 
 Usage: pam-manager [OPTIONS] [COMMAND]
 
@@ -427,6 +429,8 @@ Commands:
   services [--filter TEXT]       List PAM service configurations
   service <NAME>                 Show configuration details
   backups                        List additional backup/package/editor files
+  devices [--all]                List detected physical devices
+  device <ID> [--raw|--security] Show details and identifier assessment
 
 Module filters:
   --custom  --referenced  --not-referenced
@@ -469,6 +473,7 @@ mod tests {
             "Пользователи",
             "PAM-модули",
             "PAM-сервисы",
+            "Устройства",
             "Язык",
             "Выход",
         ] {
@@ -479,6 +484,7 @@ mod tests {
             "Users",
             "PAM modules",
             "PAM services",
+            "Devices",
             "Language",
             "Exit",
         ] {

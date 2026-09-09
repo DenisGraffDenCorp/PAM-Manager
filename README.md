@@ -1,18 +1,22 @@
-# PAM Manager v0.1
+# PAM Manager v0.2
 
-PAM Manager — минималистичный CLI-анализатор Linux PAM. Он показывает локальные
-учётные записи, PAM-модули, конфигурации PAM-сервисов и проверяемые замечания,
-не выдавая наличие конфигурации за runtime-активность.
+PAM Manager — минималистичный CLI-анализатор Linux PAM и физических устройств.
+Он показывает локальные учётные записи, PAM-конфигурацию и сопоставленные через
+Linux interfaces устройства, а для USB Mass Storage объясняет происхождение и
+ограничения каждого идентификатора.
 
-Текущий milestone — **v0.1, законченный read-only analyzer**. Он поддерживает
-Arch Linux и Kali/Debian и не требует root для обычного анализа.
+Текущий milestone — **v0.2, read-only Device / USB Inspector** поверх законченного
+PAM analyzer v0.1. Он поддерживает Arch Linux и Kali/Debian и не требует root
+для обычного анализа.
 
 ## Что означает read-only
 
 Analyzer не изменяет `/etc/pam.d`, `/etc/security`, `/etc/passwd`, package
-database, module binaries или выбранное через `--root` дерево; он не ставит
-пакеты и не исправляет PAM. Разрешены чтение и локальные ownership-запросы
-`pacman -Qqo` / `dpkg-query -S`.
+database, module binaries, подключённые устройства или выбранное через `--root`
+дерево. Он не монтирует носители, не читает содержимое пользовательских файлов,
+не меняет UUID/разделы и не исправляет PAM. Разрешены чтение, локальные
+ownership-запросы `pacman -Qqo` / `dpkg-query -S` и read-only enrichment через
+`udevadm info` и `blkid`.
 
 Два явно отделённых исключения не меняют PAM:
 
@@ -32,6 +36,12 @@ database, module binaries или выбранное через `--root` дере
 - source-backed RU/EN descriptions с источником в details;
 - multiline tables без потери длинных списков ссылок, без tabs;
 - `NO_COLOR`, `--no-color`, TTY-aware colors и alternative root.
+- обнаруженные физические USB/network devices с группировкой по sysfs parent;
+- USB descriptors, interfaces/classes, topology и whitelisted raw sysfs/udev view;
+- связь USB → storage → block disk → partitions → filesystem metadata;
+- `/dev/disk/by-*` names и mount state, когда они доступны без mount/root;
+- qualitative security model для VID/PID, serial, WWN, UUID, PARTUUID, labels,
+  device node и host topology без ложного numeric score.
 
 ## Установка / обновление
 
@@ -75,20 +85,26 @@ pam-manager module pam_unix.so
 pam-manager services
 pam-manager service login
 pam-manager backups
+pam-manager devices
+pam-manager devices --all
+pam-manager device usb:2-9.1
+pam-manager device usb:2-9.1 --security
+pam-manager device usb:2-9.1 --raw
 pam-manager --lang en status
 ```
 
 ### Интерактивный интерфейс
 
 ```text
-PAM Manager v0.1
-Анализатор Linux PAM — только чтение
+PAM Manager v0.2
+Анализ Linux PAM и устройств — только чтение
 
   1  Статус
   2  Пользователи
   3  PAM-модули
   4  PAM-сервисы
-  5  Язык
+  5  Устройства
+  6  Язык
   0  Выход
 ```
 
@@ -108,6 +124,8 @@ pam-manager module MODULE.so
 pam-manager services [--filter TEXT]
 pam-manager service SERVICE
 pam-manager backups
+pam-manager devices [--all]
+pam-manager device ID [--security|--raw]
 ```
 
 `users --all` оставлен как совместимый alias: `users` уже показывает все
@@ -137,7 +155,7 @@ login, которую могут ограничивать PAM и состоян�
 
 `Referenced` означает только прямую ссылку в прочитанных PAM service configs.
 Это не доказывает, что модуль когда-либо выполнялся. Для runtime usage нужны
-logs, audit, tracing или instrumentation — в v0.1 их нет. Include graph не
+logs, audit, tracing или instrumentation — в v0.2 их нет. Include graph не
 разворачивается рекурсивно.
 
 Для недоступных `required`/`requisite` entries выводится серьёзная ошибка,
@@ -158,6 +176,30 @@ Backup-like (`.bak`, `.old`, `~`), editor и package-manager (`.pacnew` и т.п
 файлы доступны в subsection/команде `backups`, но не смешиваются с primary
 configuration list. Эта классификация основана только на строгом filename
 pattern и не доказывает, что приложение никогда не выберет такое имя.
+
+## Устройства и USB Mass Storage
+
+`devices` пересканирует `/sys/bus/usb/devices`, `/sys/class/block`,
+`/sys/class/net`, `/sys/class/input` и `/sys/class/sound`. Одна физическая USB
+сущность показывается одной строкой; interfaces и OS objects находятся в
+details. Virtual network objects скрыты, а `devices --all` показывает
+поддерживаемые дополнительные объекты. В интерактивном разделе `r`/`R`
+пересканирует список. Отключение между списком и details обрабатывается без panic.
+Колонка `ID` — locator строки (`usb:<topology>`/`net:<name>`) внутри текущего
+scan, а не persistent или security identity.
+
+Для накопителя связь с `/dev/sdX` строится по sysfs parent chain, а не по имени
+`sdX`. Filesystem/partition данные дополняются `udevadm info` и `blkid`, если они
+доступны; неразрешённое или отсутствующее поле остаётся неизвестным. `--raw`
+показывает только whitelist sysfs attributes и raw udev properties — не
+рекурсивный dump и не содержимое файлов носителя.
+
+Security view различает descriptive, device-reported, media/partition metadata,
+host-dependent и ephemeral identifiers. USB serial/WWN полезны для распознавания,
+но читаются host и не доказывают владение hardware-protected secret. UUID и
+PARTUUID относятся к метаданным носителя; `/dev/sdX`, bus/device number и port
+path зависят от host/enumeration. Подробнее:
+[docs/DEVICE-IDENTIFIERS.md](docs/DEVICE-IDENTIFIERS.md).
 
 ## Источники и provenance
 
@@ -189,8 +231,8 @@ cargo test
 cargo clippy --all-targets --all-features -- -D warnings
 ```
 
-Tests используют alternative root и fake ownership resolver, поэтому не
-зависят от текущей Arch host system.
+Tests используют alternative root, fake ownership resolver и synthetic device
+fixture/provider, поэтому не зависят от текущей Arch host или подключённой USB.
 
 ## Ограничения
 
@@ -202,14 +244,20 @@ Tests используют alternative root и fake ownership resolver, поэт
 - ownership неизвестен без подходящего package manager или при неоднозначной ошибке;
 - unknown service/module purpose не выводится из имени;
 - display width считается по Unicode scalar values без тяжёлой TUI dependency;
-- v0.1 не показывает sessions, login history или account lock state.
+- Bluetooth remote-device enumeration пока не является core collector;
+- `blkid` без дополнительных прав может вернуть только доступные или ранее
+  кэшированные metadata;
+- generic USB Mass Storage не гарантирует serial, WWN, NAND/controller chip ID,
+  OTP/eFuse, PUF или non-exportable private key;
+- v0.2 не показывает sessions, login history или account lock state.
 
 ## Roadmap
 
-- **v0.1:** read-only PAM analyzer (текущий milestone).
-- **Future v0.2:** device/USB inspection.
+- **v0.1:** законченный read-only PAM analyzer.
+- **v0.2:** read-only Device / USB Inspector (текущий milestone).
 - Позже: GUI, safe PAM configuration preview, VM-tested apply/rollback.
 
-Не реализованы: USB/FIDO2, GUI, PAM writes, automatic fixes, module installs,
-root/sudo helpers, daemon, telemetry, background monitoring, sessions/history и
-runtime tracing.
+Не реализованы: device enrollment/authentication, FIDO2/smart-card operations,
+PUF measurement, controller/NAND commands, GUI, PAM writes, automatic fixes,
+module installs, root/sudo helpers, daemon, telemetry, background monitoring,
+sessions/history и runtime tracing.

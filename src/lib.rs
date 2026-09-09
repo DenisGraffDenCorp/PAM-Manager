@@ -4,6 +4,9 @@
 compile_error!("pam-manager supports Linux only");
 
 pub mod analysis;
+pub mod device_model;
+pub mod device_security;
+pub mod devices;
 pub mod locale;
 pub mod metadata;
 pub mod model;

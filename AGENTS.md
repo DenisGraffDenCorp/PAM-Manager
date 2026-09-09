@@ -9,9 +9,11 @@
 
 ## Safety
 
-- Version v0.1 is read-only with respect to PAM, accounts, packages, module
-  binaries, security files, and every analyzed filesystem tree.
+- Version v0.2 is read-only with respect to PAM, accounts, packages, module
+  binaries, security files, devices, storage metadata, and every analyzed tree.
 - Never modify real PAM configuration and never add sudo/root operations or automatic fixes.
+- Never mount/unmount, reset, format, flash, scan file contents, or issue
+  vendor-specific/write commands to a device. Missing attributes are normal.
 - Never present unknown data as confirmed.
 - The only normal application write is its own language preference. `install.sh`
   is a separate explicit installer for PAM Manager itself and never changes PAM.
@@ -23,6 +25,10 @@
 - A future GUI must consume the core directly and must never parse CLI output.
 - Factual built-in descriptions require a registered authoritative source and
   RU/EN text. Without one, metadata must say that purpose is unverified.
+- Group physical USB devices through sysfs parent relationships. Never use an
+  `/dev/sdX` prefix alone as proof of USB storage.
+- Identifier assessments are qualitative typed data. Device-reported serials,
+  UUIDs and paths must never be presented as cryptographic hardware proof.
 
 ## Code quality
 
@@ -42,6 +48,8 @@
   `PAM service configuration`, not `Active service`, without runtime evidence.
 - Multiline cells must preserve every list item; narrow terminals may hide only
   secondary columns, never semantic rows or referenced service names.
+- `Devices` means physical devices matched through supported interfaces, not
+  every kernel object. Raw views use an explicit whitelist.
 
 ## Platform support
 

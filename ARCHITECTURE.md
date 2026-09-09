@@ -1,20 +1,18 @@
-# Архитектура PAM Manager v0.1
+# Архитектура PAM Manager v0.2
 
-PAM Manager преобразует локальные Linux/PAM данные в typed read-only модель.
+PAM Manager преобразует локальные Linux/PAM/device данные в typed read-only модель.
 Core не знает о terminal, языке или ANSI; CLI не повторяет filesystem analysis.
 
 ## Data flow
 
 ```text
-/etc/passwd, /etc/pam.d, module directories, local package database
+Linux filesystem / sysfs / udev / blkid / local package database
                               │
                               ▼
-           users / services / modules / package resolver
+ users · PAM collectors · device collector · ownership resolvers
                               │
                               ▼
-                        typed core model
-                              │
-                       analysis aggregate
+               typed PAM and device core models
                          ┌────┴────┐
                          ▼         ▼
                   locale + CLI   future GUI
@@ -45,6 +43,14 @@ backend (`pacman`, `dpkg-query`) и подменяется fake implementation �
 - Render предоставляет один ANSI-aware multiline table mechanism. Высота row —
   максимум lines её cells; secondary columns могут исчезнуть при малой ширине,
   semantic rows и reference values не удаляются.
+- Devices группирует physical USB entities по sysfs parent relation, читает
+  descriptors/interfaces и связывает child class objects. Block correlation
+  следует sysfs chain USB → interface/SCSI → block, не имени `/dev/sdX`.
+- Device security преобразует найденные identifiers в typed qualitative
+  assessment: source, persistence, secrecy, independence, clone/spoof caveat и
+  authentication suitability. Он не вычисляет runtime/security score.
+- Device views переводят и отображают inventory/details/security/raw данные;
+  collectors не знают о terminal или языке.
 
 ## Code map
 
@@ -59,18 +65,24 @@ src/
   modules.rs      Module discovery, direct references, paths and origin
   packages.rs     Read-only pacman/dpkg ownership abstraction
   metadata.rs     Bilingual sourced descriptions and source registry
+  device_model.rs Typed physical/USB/block/filesystem/identifier structures
+  devices.rs      Linux sysfs collector and optional udevadm/blkid enrichment
+  device_security.rs Qualitative identifier assessment
   locale.rs       Language, message catalog and semantic labels
   main.rs         Binary entry point
   cli.rs          Argument parsing, interactive navigation and views
+  device_views.rs Device list/details/security/raw presentation
   preferences.rs  App-owned language config (binary-only concern)
   render.rs       ANSI-aware multiline tables and colors
 
 tests/
   analysis.rs     Core/CLI integration tests with fake ownership
+  devices.rs      Synthetic USB/storage fixtures and fake property provider
   testroot/       Alternative Linux filesystem fixture
 
 docs/
   SOURCES.md      Authoritative source and metadata audit registry
+  DEVICE-IDENTIFIERS.md Identifier layers and authentication limitations
 
 install.sh        Separate install/update UX; not part of analyzer path
 ```
@@ -88,6 +100,13 @@ keeps `suppress_missing_log` separately from `control`, because Linux-PAM's
 leading `-` does not change `required` into `optional`. Direct include names are
 reported, but no recursive execution graph or authentication result is claimed.
 
+`DeviceInventory` contains `DeviceInfo` physical rows and optional hidden
+supported objects. `UsbDeviceInfo` owns interfaces; `BlockDeviceInfo` owns
+partitions, filesystem metadata and persistent names. `IdentifierAssessment`
+keeps raw value separate from `SecurityClass`, `Persistence`, `Independence`,
+`CloneConsideration`, `AuthenticationSuitability` and `SourceId`. Missing fields
+remain `Option::None`; absence is normal, not fabricated as a device property.
+
 ## Adding metadata
 
 1. Register a primary/upstream source in `SOURCES` and `SourceId` if needed.
@@ -100,14 +119,18 @@ reported, but no recursive execution graph or authentication result is claimed.
 
 ## Future GUI
 
-A GUI can link `pam_manager`, call `analysis::analyze()` (or `analyze_with()`
-with its resolver), and render `PamAnalysis`. It does not need `cli.rs`,
+A GUI can link `pam_manager`, call `analysis::analyze()` and
+`devices::collect_devices()` (or their fake-backed variants), and render typed
+models. It does not need `cli.rs`,
 `preferences.rs`, `render.rs`, subprocess-output parsing or CLI text parsing.
 
 ## Read-only boundary
 
 Collectors perform reads, directory iteration and canonicalization. Production
-subprocesses only query the local installed-package database with `LC_ALL=C`.
+subprocesses only query the local installed-package database, `udevadm info` and
+`blkid --output export`, with `LC_ALL=C`. No default human-formatted `lsblk` or
+`lsusb` output is parsed. `lsusb`/`bluetoothctl` availability is diagnostic only.
+There is no mount/unmount, udev trigger, reset, SMART/vendor command or file scan.
 The analyzer never writes the analyzed tree. Only `preferences.rs` may write the
 application-owned language choice. `install.sh` is a separate, explicit tool
 that installs PAM Manager itself and optionally edits a user shell rc after

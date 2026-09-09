@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod device_views;
 mod preferences;
 mod render;
 
