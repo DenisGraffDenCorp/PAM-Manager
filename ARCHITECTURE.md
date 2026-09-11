@@ -37,8 +37,9 @@ UserAccessSummary
 ```
 
 Includes разворачиваются только для построения read-only auth summary, с защитой
-от циклов. `AllRequired` допустим лишь для простых `required`/`requisite` auth
-entries. Extended controls, `optional` и `sufficient` дают `Complex`; core не
+от циклов. Факторы отделены от дополнительных PAM-проверок. `AllRequired`
+допустим лишь для нескольких факторов с простыми `required`/`requisite` controls;
+неоднозначный control flow нескольких факторов даёт `Complex`. Core не
 симулирует PAM actions и не заявляет OR без доказательства.
 
 Project modules не распознаются только по имени. `access.rs` учитывает
@@ -60,7 +61,6 @@ Collector читает `/sys/bus/usb/devices` и `/sys/class/block`. Block disk
 - block device node and capacity;
 - partition number/size/type;
 - PARTUUID and filesystem UUID;
-- trailing unallocated bytes при полной геометрии.
 
 Report-only security enums, clone assessment, persistent names, raw sysfs/udev,
 generic physical inventory, interface topology и presentation удалены.

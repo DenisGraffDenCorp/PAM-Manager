@@ -174,8 +174,6 @@ fn read_block(
     let size_sectors: Option<u64> = read_number(&sysfs.join("size"));
     let size_bytes = size_sectors.and_then(|value| value.checked_mul(512));
     let partitions = read_partitions(root, sysfs, provider);
-    let trailing_unallocated_bytes =
-        trailing_unallocated(size_sectors, &partitions, root, provider);
     BlockDeviceInfo {
         device_node: root.display_path(&node),
         size_bytes,
@@ -185,7 +183,6 @@ fn read_block(
             .or_else(|| read_trimmed(&sysfs.join("device/model"))),
         filesystem: filesystem_from(&properties),
         partitions,
-        trailing_unallocated_bytes,
     }
 }
 
@@ -234,29 +231,6 @@ fn read_partitions(
         .collect::<Vec<_>>();
     partitions.sort_by_key(|partition| partition.number);
     partitions
-}
-
-fn trailing_unallocated(
-    disk_sectors: Option<u64>,
-    partitions: &[PartitionInfo],
-    root: &SystemRoot,
-    provider: &dyn DevicePropertyProvider,
-) -> Option<u64> {
-    let disk_sectors = disk_sectors?;
-    if partitions.is_empty() {
-        return None;
-    }
-    let mut last_end = 0_u64;
-    for partition in partitions {
-        let name = partition.device_node.file_name()?;
-        let sysfs = root.sys_class_block().join(name);
-        let resolved = provider.resolved_device_path(&sysfs).unwrap_or(sysfs);
-        let start = read_number::<u64>(&resolved.join("start"))
-            .or_else(|| read_number(&root.sys_class_block().join(name).join("start")))?;
-        let sectors = partition.size_bytes?.checked_div(512)?;
-        last_end = last_end.max(start.checked_add(sectors)?);
-    }
-    disk_sectors.checked_sub(last_end)?.checked_mul(512)
 }
 
 fn is_direct_usb_descendant(

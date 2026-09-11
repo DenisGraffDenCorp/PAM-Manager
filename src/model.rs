@@ -223,6 +223,7 @@ pub struct AccessEntryPoint {
     pub service: String,
     pub checks: Vec<AuthenticationCheck>,
     pub relationship: CheckRelationship,
+    pub has_additional_pam_checks: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

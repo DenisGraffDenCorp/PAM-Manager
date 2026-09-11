@@ -50,15 +50,27 @@ fn summarize_entry_point(
 ) -> AccessEntryPoint {
     let mut visited = BTreeSet::new();
     let entries = expanded_auth_entries(services, service, &mut visited);
-    let mut checks = entries
+    let resolved = entries
         .iter()
-        .filter_map(|entry| check_for_user(root, user, entry))
+        .map(|entry| (*entry, check_for_user(root, user, entry)))
         .collect::<Vec<_>>();
-    checks.dedup_by(|left, right| left.module == right.module && left.factor == right.factor);
-    let has_complex_control = entries
-        .iter()
-        .any(|entry| !matches!(entry.control.as_str(), "required" | "requisite"));
-    let relationship = if has_complex_control {
+    let mut checks = Vec::new();
+    for (_, check) in &resolved {
+        let Some(check) = check else { continue };
+        if !checks.iter().any(|existing: &AuthenticationCheck| {
+            existing.module == check.module && existing.factor == check.factor
+        }) {
+            checks.push(check.clone());
+        }
+    }
+    let has_additional_pam_checks = resolved.iter().any(|(entry, check)| {
+        check.is_none() || !matches!(entry.control.as_str(), "required" | "requisite")
+    });
+    let factor_control_needs_review = checks.len() > 1
+        && resolved.iter().any(|(entry, check)| {
+            check.is_some() && !matches!(entry.control.as_str(), "required" | "requisite")
+        });
+    let relationship = if factor_control_needs_review {
         CheckRelationship::Complex
     } else if checks.len() > 1 {
         CheckRelationship::AllRequired
@@ -70,6 +82,7 @@ fn summarize_entry_point(
         service: service.name.clone(),
         checks,
         relationship,
+        has_additional_pam_checks,
     }
 }
 
@@ -115,13 +128,9 @@ fn check_for_user(
         }
         name if name.starts_with("pam_")
             && name.ends_with(".so")
-            && module_description(name).scope == MetadataScope::Unverified
-            && entry.control != "optional" =>
+            && module_description(name).scope == MetadataScope::Unverified =>
         {
-            (
-                AuthenticationFactor::UnknownModule(name.to_owned()),
-                Vec::new(),
-            )
+            return None
         }
         _ => return None,
     };
@@ -164,9 +173,6 @@ fn module_rules_for_user(
         .collect::<Vec<_>>();
     match rules.is_empty() {
         false => Some(rules),
-        true if is_phone && !entry.options.iter().any(|value| value == "allow_unlisted") => {
-            Some(Vec::new())
-        }
         true => None,
     }
 }
@@ -225,6 +231,15 @@ mod tests {
             "auth required pam_unix.so\nauth required pam_device.so\n",
         )];
         let summary = build_user_access(&root, &simple, &[user()]);
+        assert_eq!(summary[0].entry_points[0].checks.len(), 2);
+        assert_eq!(
+            summary[0].entry_points[0].checks[0].factor,
+            AuthenticationFactor::Password
+        );
+        assert_eq!(
+            summary[0].entry_points[0].checks[1].factor,
+            AuthenticationFactor::UsbDevice
+        );
         assert_eq!(
             summary[0].entry_points[0].relationship,
             CheckRelationship::AllRequired
@@ -249,6 +264,21 @@ mod tests {
         assert_eq!(point.relationship, CheckRelationship::Single);
         assert_eq!(point.checks.len(), 1);
         assert_eq!(point.checks[0].factor, AuthenticationFactor::Password);
+        assert!(!point.has_additional_pam_checks);
+    }
+
+    #[test]
+    fn non_factor_auth_modules_are_additional_checks_not_factors() {
+        let services = vec![service(
+            "login",
+            "auth required pam_faillock.so preauth\nauth required pam_unix.so\n",
+        )];
+        let summary = build_user_access(&SystemRoot::new("/missing"), &services, &[user()]);
+        let point = &summary[0].entry_points[0];
+        assert_eq!(point.relationship, CheckRelationship::Single);
+        assert_eq!(point.checks.len(), 1);
+        assert_eq!(point.checks[0].factor, AuthenticationFactor::Password);
+        assert!(point.has_additional_pam_checks);
     }
 
     #[test]
@@ -272,6 +302,16 @@ mod tests {
             AuthenticationFactor::Phone
         );
         assert_eq!(summary[0].entry_points[0].checks[0].devices.len(), 2);
+
+        let mut unlisted = user();
+        unlisted.username = "bob".into();
+        let strict = vec![service(
+            "login",
+            "auth required pam_phone.so config=/etc/security/pam_phone.conf\n",
+        )];
+        let summary = build_user_access(&root, &strict, &[unlisted]);
+        assert!(summary[0].entry_points[0].checks.is_empty());
+        assert!(summary[0].entry_points[0].has_additional_pam_checks);
         let _ = fs::remove_dir_all(root_path);
     }
 }

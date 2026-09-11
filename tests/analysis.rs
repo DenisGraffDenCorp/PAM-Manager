@@ -191,6 +191,100 @@ fn run(args: &[&str], environment: &[(&str, &str)]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+fn run_interactive(input: &[u8]) -> String {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pam-manager"))
+        .args(["--root", root])
+        .env("NO_COLOR", "1")
+        .env("HOME", tempfile_path("interactive-home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child.stdin.as_mut().unwrap().write_all(input).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn access_screen_keeps_user_specific_phone_rules_separate() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
+    let output = run(&["--root", root, "access"], &[]);
+    let (_, after_alice) = output.split_once("alice").unwrap();
+    let (alice, after_bob) = after_alice.split_once("bob").unwrap();
+    assert!(alice.contains("Телефон"));
+    assert!(!after_bob.contains("Телефон"));
+}
+
+#[test]
+fn pam_group_explanations_are_short_bilingual_and_only_rendered_when_present() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
+    let ru = run(&["--root", root, "service", "login"], &[]);
+    for explanation in [
+        "AUTH — проверка личности пользователя при входе",
+        "ACCOUNT — проверка состояния и ограничений учётной записи",
+        "PASSWORD — правила изменения пароля",
+        "SESSION — действия при открытии и закрытии сеанса",
+    ] {
+        assert_eq!(ru.matches(explanation).count(), 1);
+    }
+    assert!(ru.contains("Часть правил подключается"));
+
+    let en = run(&["--root", root, "--lang=en", "service", "login"], &[]);
+    for explanation in [
+        "AUTH — user authentication checks",
+        "ACCOUNT — account state and access restrictions",
+        "PASSWORD — password change rules",
+        "SESSION — session setup and cleanup",
+    ] {
+        assert_eq!(en.matches(explanation).count(), 1);
+    }
+
+    let auth_only = run(&["--root", root, "service", "custom_unknown_service"], &[]);
+    assert!(auth_only.contains("AUTH —"));
+    assert!(!auth_only.contains("ACCOUNT —"));
+    assert!(!auth_only.contains("PASSWORD —"));
+    assert!(!auth_only.contains("SESSION —"));
+}
+
+#[test]
+fn empty_enter_navigates_back_only_from_nested_selection_screens() {
+    let main = run_interactive(b"\nQ\n");
+    assert!(main.matches("PAM Manager v0.2").count() >= 2);
+
+    let users = run_interactive(b"2\n\nQ\n");
+    assert_eq!(users.matches("Номер, a — системные").count(), 1);
+    assert!(users.matches("PAM Manager v0.2").count() >= 2);
+
+    let modules = run_interactive(b"5\n1\n\nQ\n");
+    assert_eq!(modules.matches("Номер модуля, Enter/b").count(), 1);
+
+    let configurations = run_interactive(b"5\n2\n\nQ\n");
+    assert_eq!(
+        configurations
+            .matches("Номер конфигурации, Enter/b")
+            .count(),
+        1
+    );
+
+    let usb = run_interactive(b"4\n\nQ\n");
+    assert_eq!(usb.matches("Номер, r — обновить, Enter/b").count(), 1);
+}
+
+#[test]
+fn detail_enter_and_case_insensitive_back_and_exit_keep_their_semantics() {
+    let detail = run_interactive(b"2\n1\n\n\nQ\n");
+    assert!(detail.contains("Учётная запись"));
+    assert!(detail.matches("Пользователи\n").count() >= 2);
+
+    let back = run_interactive(b"2\nB\n0\n");
+    assert!(back.matches("PAM Manager v0.2").count() >= 2);
+    assert!(run_interactive(b"q\n").contains("PAM Manager v0.2"));
+    assert!(run_interactive(b"Q\n").contains("PAM Manager v0.2"));
+}
+
 #[test]
 fn default_is_russian_and_english_override_translates_semantics() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
@@ -255,6 +349,8 @@ fn module_table_preserves_every_reference_without_ellipsis() {
         &[("COLUMNS", "58")],
     );
     assert!(!stdout.contains('…'));
+    assert_eq!(stdout.matches("PAM modules\n").count(), 1);
+    assert_eq!(stdout.matches("Findings\n").count(), 1);
     for name in [
         "pam_phone.so",
         "pam_device.so",

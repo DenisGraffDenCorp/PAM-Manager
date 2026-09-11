@@ -32,7 +32,6 @@ pub struct BlockDeviceInfo {
     pub model: Option<String>,
     pub filesystem: Option<FilesystemInfo>,
     pub partitions: Vec<PartitionInfo>,
-    pub trailing_unallocated_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -159,52 +159,8 @@ fn normal_inventory_contains_only_usb_storage_and_keeps_enrollment_identifiers()
             .as_deref(),
         Some("FS-A")
     );
-    assert_eq!(
-        disk.trailing_unallocated_bytes,
-        Some((100_000 - 32_048) * 512)
-    );
     assert!(!format!("{flash:?}").contains("MIC"));
     assert!(!format!("{flash:?}").contains("KEYBOARD"));
-}
-
-#[test]
-fn incomplete_partition_geometry_does_not_guess_unallocated_space() {
-    let fixture = Fixture::new();
-    fixture.usb("1-1", "1234", "5678", None);
-    fixture.disk("sdz", 100_000);
-    fixture.attr("sys/class/block/sdz1/partition", "1");
-    fixture.attr("sys/class/block/sdz1/size", "1000");
-    let inventory = collect_devices_with(
-        &fixture.root,
-        &Provider {
-            root: fixture.path.clone(),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        inventory.devices[0].block_devices[0].trailing_unallocated_bytes,
-        None
-    );
-}
-
-#[test]
-fn overlapping_hybrid_partitions_use_the_last_partition_end_not_a_size_sum() {
-    let fixture = Fixture::new();
-    fixture.usb("1-1", "1234", "5678", None);
-    fixture.disk("sdz", 100_000);
-    fixture.partition("sdz1", 1, 0, 50_000);
-    fixture.partition("sdz2", 2, 1_000, 2_000);
-    let inventory = collect_devices_with(
-        &fixture.root,
-        &Provider {
-            root: fixture.path.clone(),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        inventory.devices[0].block_devices[0].trailing_unallocated_bytes,
-        Some(50_000 * 512)
-    );
 }
 
 #[test]

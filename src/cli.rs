@@ -330,13 +330,13 @@ fn interactive_users(analysis: &PamAnalysis, tr: Translator) -> Result<bool, Cli
         println!("{}", users_view(analysis, all, true, tr));
         let prompt = if all {
             tr.choose(
-                "Номер, a — обычные, b — назад: ",
-                "Number, a regular, b back: ",
+                "Номер, a — обычные, Enter/b — назад: ",
+                "Number, a regular, Enter/b — back: ",
             )
         } else {
             tr.choose(
-                "Номер, a — системные, b — назад: ",
-                "Number, a system accounts, b back: ",
+                "Номер, a — системные, Enter/b — назад: ",
+                "Number, a system accounts, Enter/b — back: ",
             )
         };
         let selection = normalized_prompt(prompt, tr.language())?;
@@ -345,7 +345,7 @@ fn interactive_users(analysis: &PamAnalysis, tr: Translator) -> Result<bool, Cli
                 all = !all;
                 continue;
             }
-            "b" => return Ok(false),
+            "" | "b" => return Ok(false),
             "0" | "q" | "quit" => return Ok(true),
             _ => {}
         }
@@ -368,14 +368,14 @@ fn interactive_devices(root: &SystemRoot, tr: Translator) -> Result<bool, CliErr
         );
         let selection = normalized_prompt(
             tr.choose(
-                "Номер, r — обновить, b — назад: ",
-                "Number, r refresh, b back: ",
+                "Номер, r — обновить, Enter/b — назад: ",
+                "Number, r refresh, Enter/b — back: ",
             ),
             tr.language(),
         )?;
         match selection.as_str() {
             "r" => continue,
-            "b" => return Ok(false),
+            "" | "b" => return Ok(false),
             "0" | "q" | "quit" => return Ok(true),
             _ => {}
         }
@@ -420,7 +420,7 @@ fn interactive_pam(analysis: &PamAnalysis, tr: Translator, color: Color) -> Resu
                 &configuration_check_view(analysis, tr, color),
                 tr.language(),
             )?,
-            "b" => return Ok(false),
+            "" | "b" => return Ok(false),
             "0" | "q" | "quit" => return Ok(true),
             _ => {}
         }
@@ -436,10 +436,13 @@ fn interactive_modules(
         separate_screen();
         println!("{}", modules_view(analysis, true, tr, color));
         let value = normalized_prompt(
-            tr.choose("Номер модуля, b — назад: ", "Module number, b back: "),
+            tr.choose(
+                "Номер модуля, Enter/b — назад: ",
+                "Module number, Enter/b — back: ",
+            ),
             tr.language(),
         )?;
-        if value == "b" {
+        if matches!(value.as_str(), "" | "b") {
             return Ok(false);
         }
         if matches!(value.as_str(), "0" | "q" | "quit") {
@@ -463,12 +466,12 @@ fn interactive_services(
         println!("{}", services_view(analysis, true, tr, color));
         let value = normalized_prompt(
             tr.choose(
-                "Номер конфигурации, b — назад: ",
-                "Configuration number, b back: ",
+                "Номер конфигурации, Enter/b — назад: ",
+                "Configuration number, Enter/b — back: ",
             ),
             tr.language(),
         )?;
-        if value == "b" {
+        if matches!(value.as_str(), "" | "b") {
             return Ok(false);
         }
         if matches!(value.as_str(), "0" | "q" | "quit") {
@@ -625,34 +628,31 @@ fn user_detail(user: &UserInfo, analysis: &PamAnalysis, tr: Translator) -> Strin
 }
 
 fn access_view(analysis: &PamAnalysis, tr: Translator) -> String {
-    let mut points = analysis
-        .access
-        .first()
-        .map(|value| value.entry_points.clone())
-        .unwrap_or_default();
-    for summary in analysis.access.iter().skip(1) {
-        for point in &summary.entry_points {
-            if let Some(target) = points
-                .iter_mut()
-                .find(|value| value.service == point.service)
-            {
-                for check in &point.checks {
-                    if !target
-                        .checks
-                        .iter()
-                        .any(|value| value.factor == check.factor && value.module == check.module)
-                    {
-                        target.checks.push(check.clone());
-                    }
-                }
-            }
-        }
-    }
+    let users = selected_users(analysis, false)
+        .into_iter()
+        .filter_map(|user| {
+            analysis
+                .access
+                .iter()
+                .find(|summary| summary.username == user.username)
+                .map(|summary| {
+                    format!(
+                        "{}\n{}",
+                        user.username,
+                        entry_points_block(&summary.entry_points, tr)
+                    )
+                })
+        })
+        .collect::<Vec<_>>();
     format!(
         "{}\n{}\n\n{}",
         tr.choose("Способы входа", "Sign-in methods"),
         line(),
-        entry_points_block(&points, tr)
+        if users.is_empty() {
+            "  —".into()
+        } else {
+            users.join("\n\n")
+        }
     )
 }
 
@@ -664,6 +664,11 @@ fn entry_points_block(points: &[AccessEntryPoint], tr: Translator) -> String {
         .iter()
         .map(|point| {
             let label = entry_label(point.kind, tr);
+            let title = if label.eq_ignore_ascii_case(&point.service) {
+                label.to_owned()
+            } else {
+                format!("{label} ({})", point.service)
+            };
             let checks = if point.checks.is_empty() {
                 format!(
                     "    {}",
@@ -686,22 +691,43 @@ fn entry_points_block(points: &[AccessEntryPoint], tr: Translator) -> String {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            let combination = match point.relationship {
+            let relationship = match point.relationship {
                 CheckRelationship::AllRequired => {
-                    tr.choose("Все проверки обязательны", "All checks are required")
+                    format!(
+                        "    {}",
+                        tr.choose("Все факторы обязательны", "All factors are required")
+                    )
                 }
-                CheckRelationship::Complex => tr.choose("Сложная PAM-схема", "Complex PAM scheme"),
-                CheckRelationship::Single => "",
+                CheckRelationship::Complex => format!(
+                    "    {}\n      {}",
+                    tr.choose("Схема PAM", "PAM scheme"),
+                    tr.choose(
+                        "Требует просмотра конфигурации",
+                        "Requires configuration review"
+                    )
+                ),
+                CheckRelationship::Single => String::new(),
+            };
+            let additional = if point.has_additional_pam_checks {
+                format!(
+                    "    {}",
+                    tr.choose("Дополнительные PAM-проверки", "Additional PAM checks")
+                )
+            } else {
+                String::new()
             };
             format!(
-                "  {label}\n    {}: {}\n{}{}",
-                tr.choose("Точка входа", "Entry point"),
-                point.service,
+                "  {title}\n{}{}{}",
                 checks,
-                if combination.is_empty() {
+                if additional.is_empty() {
                     "".into()
                 } else {
-                    format!("\n    {combination}")
+                    format!("\n{additional}")
+                },
+                if relationship.is_empty() {
+                    "".into()
+                } else {
+                    format!("\n{relationship}")
                 }
             )
         })
@@ -936,26 +962,6 @@ fn service_detail(
     tr: Translator,
     color: Color,
 ) -> String {
-    let rows = service
-        .entries
-        .iter()
-        .map(|entry| {
-            vec![
-                format!(
-                    "{}{}",
-                    if entry.suppress_missing_log { "-" } else { "" },
-                    group(entry.kind)
-                ),
-                entry.control.clone(),
-                entry.module.clone(),
-                if entry.options.is_empty() {
-                    "—".into()
-                } else {
-                    entry.options.join(" ")
-                },
-            ]
-        })
-        .collect::<Vec<_>>();
     let findings = analysis
         .status
         .module_findings
@@ -963,29 +969,105 @@ fn service_detail(
         .filter(|finding| finding.service == service.name)
         .cloned()
         .collect::<Vec<_>>();
-    format!(
-        "{}\n{}\n\n{}\n  {}\n\n{}\n{}\n\n{}\n{}",
+    let includes = pam_manager::services::direct_includes(service);
+    let mut output = format!(
+        "{}\n{}\n\n{}\n  {}\n\n{}",
         service.name,
         line(),
         tr.choose("Путь", "Path"),
         service.path.display(),
         tr.choose(
-            "Техническая конфигурация PAM",
-            "Technical PAM configuration"
+            "Эта конфигурация определяет проверки PAM для выбранной точки входа.",
+            "This configuration defines PAM checks for the selected entry point."
         ),
-        table(
-            &[
-                Column::required("TYPE"),
-                Column::required("CONTROL"),
-                Column::required("MODULE"),
-                Column::required_with_max("OPTIONS", 60)
-            ],
-            &rows,
-            terminal_width()
-        ),
+    );
+    if !includes.is_empty() {
+        output.push_str(&format!(
+            "\n{}",
+            tr.choose(
+                "Часть правил подключается из других PAM-конфигураций.",
+                "Some rules are included from other PAM configurations."
+            )
+        ));
+    }
+    for kind in [
+        PamStackKind::Auth,
+        PamStackKind::Account,
+        PamStackKind::Password,
+        PamStackKind::Session,
+        PamStackKind::Include,
+    ] {
+        let entries = service
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == kind)
+            .collect::<Vec<_>>();
+        if entries.is_empty() {
+            continue;
+        }
+        let rows = entries
+            .iter()
+            .map(|entry| {
+                vec![
+                    format!(
+                        "{}{}",
+                        if entry.suppress_missing_log { "-" } else { "" },
+                        group(entry.kind)
+                    ),
+                    entry.control.clone(),
+                    entry.module.clone(),
+                    if entry.options.is_empty() {
+                        "—".into()
+                    } else {
+                        entry.options.join(" ")
+                    },
+                ]
+            })
+            .collect::<Vec<_>>();
+        output.push_str(&format!(
+            "\n\n{} — {}\n\n{}",
+            group(kind).to_ascii_uppercase(),
+            pam_group_explanation(kind, tr),
+            table(
+                &[
+                    Column::required("TYPE"),
+                    Column::required("CONTROL"),
+                    Column::required("MODULE"),
+                    Column::required_with_max("OPTIONS", 60)
+                ],
+                &rows,
+                terminal_width()
+            )
+        ));
+    }
+    output.push_str(&format!(
+        "\n\n{}\n{}",
         tr.choose("Замечания", "Findings"),
         aggregated_findings(&findings, tr, color)
-    )
+    ));
+    output
+}
+
+fn pam_group_explanation(kind: PamStackKind, tr: Translator) -> &'static str {
+    match kind {
+        PamStackKind::Auth => tr.choose(
+            "проверка личности пользователя при входе",
+            "user authentication checks",
+        ),
+        PamStackKind::Account => tr.choose(
+            "проверка состояния и ограничений учётной записи",
+            "account state and access restrictions",
+        ),
+        PamStackKind::Password => tr.choose("правила изменения пароля", "password change rules"),
+        PamStackKind::Session => tr.choose(
+            "действия при открытии и закрытии сеанса",
+            "session setup and cleanup",
+        ),
+        PamStackKind::Include => tr.choose(
+            "подключение другой PAM-конфигурации",
+            "included PAM configuration",
+        ),
+    }
 }
 
 fn configuration_check_view(analysis: &PamAnalysis, tr: Translator, color: Color) -> String {
@@ -1099,7 +1181,7 @@ fn main_menu(tr: Translator) -> String {
 }
 fn pam_menu(tr: Translator) -> String {
     format!(
-        "PAM\n{}\n\n  1  {}\n  2  {}\n  3  {}\n  b  {}",
+        "PAM\n{}\n\n  1  {}\n  2  {}\n  3  {}\n  Enter/b  {}",
         line(),
         tr.choose("Модули", "Modules"),
         tr.choose("Конфигурации входа", "Sign-in configurations"),

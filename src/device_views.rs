@@ -83,16 +83,6 @@ pub fn device_detail(device: &UsbStorageDevice, translator: Translator, width: u
             .map(human_size)
             .unwrap_or_else(|| "—".into()),
     );
-    if let Some(bytes) = block
-        .and_then(|value| value.trailing_unallocated_bytes)
-        .filter(|value| *value > 0)
-    {
-        output.push_str(&format!(
-            "{:<18} {}\n",
-            translator.choose("Неразмечено", "Unallocated"),
-            human_size(bytes)
-        ));
-    }
     output.push_str(&format!(
         "\nUSB\n  {:<16} {}\n  {:<16} {}\n  {:<16} {}\n  {:<16} {}\n\n{:<18} {}\n{:<18} {}",
         "VID:PID",
@@ -189,7 +179,10 @@ pub fn device_detail(device: &UsbStorageDevice, translator: Translator, width: u
 }
 
 fn append_values<'a>(output: &mut String, label: &str, values: impl Iterator<Item = &'a str>) {
-    let values = values.collect::<Vec<_>>();
+    let mut seen = std::collections::BTreeSet::new();
+    let values = values
+        .filter(|value| seen.insert(*value))
+        .collect::<Vec<_>>();
     if values.is_empty() {
         output.push_str(&format!("  {label:<16} —\n"));
         return;
@@ -254,18 +247,32 @@ mod tests {
                     size_bytes: Some(31_680_000_000),
                     vendor: None,
                     model: None,
-                    filesystem: None,
-                    trailing_unallocated_bytes: None,
-                    partitions: vec![PartitionInfo {
-                        device_node: "/dev/sdz1".into(),
-                        number: Some(1),
-                        size_bytes: Some(1_258_291_200),
-                        part_uuid: Some("a7240684-01".into()),
-                        filesystem: Some(FilesystemInfo {
-                            filesystem_type: Some("iso9660".into()),
-                            uuid: Some("2026-05-01-06-05-08-00".into()),
-                        }),
-                    }],
+                    filesystem: Some(FilesystemInfo {
+                        filesystem_type: Some("iso9660".into()),
+                        uuid: Some("2026-05-01-06-05-08-00".into()),
+                    }),
+                    partitions: vec![
+                        PartitionInfo {
+                            device_node: "/dev/sdz1".into(),
+                            number: Some(1),
+                            size_bytes: Some(1_258_291_200),
+                            part_uuid: Some("a7240684-01".into()),
+                            filesystem: Some(FilesystemInfo {
+                                filesystem_type: Some("iso9660".into()),
+                                uuid: Some("2026-05-01-06-05-08-00".into()),
+                            }),
+                        },
+                        PartitionInfo {
+                            device_node: "/dev/sdz2".into(),
+                            number: Some(2),
+                            size_bytes: Some(265_289_728),
+                            part_uuid: Some("a7240684-02".into()),
+                            filesystem: Some(FilesystemInfo {
+                                filesystem_type: Some("vfat".into()),
+                                uuid: Some("69F4-4294".into()),
+                            }),
+                        },
+                    ],
                 }],
             }],
         }
@@ -288,6 +295,7 @@ mod tests {
             assert!(format!("{list}\n{detail}").contains(value));
         }
         for forbidden in [
+            "Неразмечено",
             "topology",
             "major:minor",
             "by-id",
@@ -298,6 +306,9 @@ mod tests {
         ] {
             assert!(!detail.contains(forbidden));
         }
+        assert_eq!(detail.matches("2026-05-01-06-05-08-00").count(), 1);
+        assert_eq!(detail.matches("69F4-4294").count(), 1);
+        assert!(detail.find("2026-05-01-06-05-08-00").unwrap() < detail.find("69F4-4294").unwrap());
     }
 
     #[test]
