@@ -232,15 +232,15 @@ mod tests {
         DeviceInventory {
             devices: vec![UsbStorageDevice {
                 scan_id: "usb:1-1".into(),
-                name: "USB 24a9:205a".into(),
+                name: "USB f00d:cafe".into(),
                 usb: UsbDeviceInfo {
-                    vendor_id: Some(0x24a9),
-                    product_id: Some(0x205a),
+                    vendor_id: Some(0xf00d),
+                    product_id: Some(0xcafe),
                     usb_version: Some("3.20".into()),
                     speed_mbps: Some("5000".into()),
                     manufacturer: None,
                     product: None,
-                    serial: Some("27446706".into()),
+                    serial: Some("SYNTHETIC-USB-001".into()),
                 },
                 block_devices: vec![BlockDeviceInfo {
                     device_node: "/dev/sdz".into(),
@@ -249,27 +249,27 @@ mod tests {
                     model: None,
                     filesystem: Some(FilesystemInfo {
                         filesystem_type: Some("iso9660".into()),
-                        uuid: Some("2026-05-01-06-05-08-00".into()),
+                        uuid: Some("FIXTURE-ISO-UUID".into()),
                     }),
                     partitions: vec![
                         PartitionInfo {
                             device_node: "/dev/sdz1".into(),
                             number: Some(1),
                             size_bytes: Some(1_258_291_200),
-                            part_uuid: Some("a7240684-01".into()),
+                            part_uuid: Some("FIXTURE-PART-01".into()),
                             filesystem: Some(FilesystemInfo {
                                 filesystem_type: Some("iso9660".into()),
-                                uuid: Some("2026-05-01-06-05-08-00".into()),
+                                uuid: Some("FIXTURE-ISO-UUID".into()),
                             }),
                         },
                         PartitionInfo {
                             device_node: "/dev/sdz2".into(),
                             number: Some(2),
                             size_bytes: Some(265_289_728),
-                            part_uuid: Some("a7240684-02".into()),
+                            part_uuid: Some("FIXTURE-PART-02".into()),
                             filesystem: Some(FilesystemInfo {
                                 filesystem_type: Some("vfat".into()),
-                                uuid: Some("69F4-4294".into()),
+                                uuid: Some("FIXTURE-FAT-UUID".into()),
                             }),
                         },
                     ],
@@ -285,10 +285,10 @@ mod tests {
         let list = devices_view(&inventory, true, tr, 60);
         let detail = device_detail(&inventory.devices[0], tr, 60);
         for value in [
-            "27446706",
-            "24a9:205a",
-            "a7240684-01",
-            "2026-05-01-06-05-08-00",
+            "SYNTHETIC-USB-001",
+            "f00d:cafe",
+            "FIXTURE-PART-01",
+            "FIXTURE-ISO-UUID",
             "/dev/sdz",
             "iso9660",
         ] {
@@ -306,16 +306,18 @@ mod tests {
         ] {
             assert!(!detail.contains(forbidden));
         }
-        assert_eq!(detail.matches("2026-05-01-06-05-08-00").count(), 1);
-        assert_eq!(detail.matches("69F4-4294").count(), 1);
-        assert!(detail.find("2026-05-01-06-05-08-00").unwrap() < detail.find("69F4-4294").unwrap());
+        assert_eq!(detail.matches("FIXTURE-ISO-UUID").count(), 1);
+        assert_eq!(detail.matches("FIXTURE-FAT-UUID").count(), 1);
+        assert!(
+            detail.find("FIXTURE-ISO-UUID").unwrap() < detail.find("FIXTURE-FAT-UUID").unwrap()
+        );
     }
 
     #[test]
     fn english_and_narrow_lists_preserve_the_storage_row() {
         let rendered = devices_view(&inventory(), true, Translator::new(Language::English), 40);
         assert!(rendered.contains("USB devices"));
-        assert!(rendered.contains("27446706"));
+        assert!(rendered.contains("f00d:cafe"));
         assert!(!rendered.contains('\t'));
     }
 }

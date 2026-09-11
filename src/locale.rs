@@ -226,8 +226,8 @@ impl Translator {
 
     pub fn menu(self) -> &'static str {
         self.choose(
-            "PAM Manager v0.2\n────────────────────────────────────────\n\n  1  Статус\n  2  Пользователи\n  3  Способы входа\n  4  USB-устройства\n  5  PAM\n  6  Язык\n  0  Выход\n",
-            "PAM Manager v0.2\n────────────────────────────────────────\n\n  1  Status\n  2  Users\n  3  Sign-in methods\n  4  USB devices\n  5  PAM\n  6  Language\n  0  Exit\n",
+            "PAM Manager v0.2\n────────────────────────────────────────\n\n  1  Статус\n  2  Пользователи\n  3  Способы входа\n  4  USB-устройства\n  5  PAM\n  6  Язык\n  7  Обновление\n  0  Выход\n",
+            "PAM Manager v0.2\n────────────────────────────────────────\n\n  1  Status\n  2  Users\n  3  Sign-in methods\n  4  USB devices\n  5  PAM\n  6  Language\n  7  Update\n  0  Exit\n",
         )
     }
 

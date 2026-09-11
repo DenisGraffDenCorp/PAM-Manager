@@ -1,0 +1,2 @@
+auth optional pam_permit.so
+auth include common-auth

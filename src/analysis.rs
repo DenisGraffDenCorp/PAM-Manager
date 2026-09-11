@@ -75,7 +75,7 @@ pub fn analyze_with(root: &SystemRoot, resolver: &dyn PackageOwnerResolver) -> R
     })
 }
 
-fn detect_distribution(root: &SystemRoot) -> Distribution {
+pub fn detect_distribution(root: &SystemRoot) -> Distribution {
     let Ok(contents) = fs::read_to_string(root.os_release()) else {
         return Distribution::Unknown;
     };
@@ -88,11 +88,11 @@ fn detect_distribution(root: &SystemRoot) -> Distribution {
             id_like = value.trim_matches('"');
         }
     }
-    if id == "arch" || id_like.split_whitespace().any(|value| value == "arch") {
+    if id == "kali" {
+        Distribution::Kali
+    } else if id == "arch" || id_like.split_whitespace().any(|value| value == "arch") {
         Distribution::Arch
-    } else if matches!(id, "debian" | "kali")
-        || id_like.split_whitespace().any(|value| value == "debian")
-    {
+    } else if id == "debian" || id_like.split_whitespace().any(|value| value == "debian") {
         Distribution::Debian
     } else {
         Distribution::Unknown
@@ -128,8 +128,9 @@ fn severity_for_control(control: &str) -> FindingSeverity {
 
 #[cfg(test)]
 mod tests {
-    use super::severity_for_control;
-    use crate::model::FindingSeverity;
+    use super::{detect_distribution, severity_for_control};
+    use crate::model::{Distribution, FindingSeverity};
+    use crate::paths::SystemRoot;
 
     #[test]
     fn unavailable_severity_respects_simple_controls() {
@@ -144,5 +145,28 @@ mod tests {
             severity_for_control("[success=ok default=ignore]"),
             FindingSeverity::Review
         );
+    }
+
+    #[test]
+    fn os_release_distinguishes_arch_kali_debian_and_debian_like() {
+        let base =
+            std::env::temp_dir().join(format!("pam-manager-distributions-{}", std::process::id()));
+        for (name, contents, expected) in [
+            ("arch", "ID=arch\n", Distribution::Arch),
+            ("kali", "ID=kali\nID_LIKE=debian\n", Distribution::Kali),
+            ("debian", "ID=debian\n", Distribution::Debian),
+            (
+                "derived",
+                "ID=derived\nID_LIKE=debian\n",
+                Distribution::Debian,
+            ),
+            ("unknown", "ID=other\n", Distribution::Unknown),
+        ] {
+            let root_path = base.join(name);
+            std::fs::create_dir_all(root_path.join("etc")).unwrap();
+            std::fs::write(root_path.join("etc/os-release"), contents).unwrap();
+            assert_eq!(detect_distribution(&SystemRoot::new(root_path)), expected);
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

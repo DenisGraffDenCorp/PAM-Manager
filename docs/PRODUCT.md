@@ -31,6 +31,11 @@ USB-forensics или энциклопедию PAM. Технические дан
 - technical PAM module/configuration screens;
 - USB Mass Storage candidates с идентификаторами, нужными будущему enrollment.
 
+Установка и явное обновление заменяют только user-owned binary PAM Manager.
+Пункт `Обновление` и команда `pam-manager update` запускают Cargo install из
+canonical GitHub source после явного действия пользователя. Background checks,
+daemon, telemetry и изменения PAM в этот workflow не входят.
+
 `pam_device.so` и `pam_phone.so` были проверены по доступным исходникам
 `pam_device.c`/`pam_phone.c`, установленным binaries, module arguments и PAM
 configuration files на development host. Оба исходника читают PAM user и строки

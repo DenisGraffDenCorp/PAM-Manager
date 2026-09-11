@@ -126,7 +126,7 @@ fn map(values: &[(&str, &str)]) -> BTreeMap<String, String> {
 #[test]
 fn normal_inventory_contains_only_usb_storage_and_keeps_enrollment_identifiers() {
     let fixture = Fixture::new();
-    fixture.usb("1-1", "24a9", "205a", Some("27446706"));
+    fixture.usb("1-1", "f00d", "cafe", Some("SYNTHETIC-USB-001"));
     fixture.attr("sys/bus/usb/devices/1-1/version", "3.20");
     fixture.attr("sys/bus/usb/devices/1-1/speed", "5000");
     fixture.usb("1-2", "3142", "5060", Some("MIC"));
@@ -144,9 +144,9 @@ fn normal_inventory_contains_only_usb_storage_and_keeps_enrollment_identifiers()
     .unwrap();
     assert_eq!(inventory.devices.len(), 1);
     let flash = &inventory.devices[0];
-    assert_eq!(flash.usb.vendor_id, Some(0x24a9));
-    assert_eq!(flash.usb.product_id, Some(0x205a));
-    assert_eq!(flash.usb.serial.as_deref(), Some("27446706"));
+    assert_eq!(flash.usb.vendor_id, Some(0xf00d));
+    assert_eq!(flash.usb.product_id, Some(0xcafe));
+    assert_eq!(flash.usb.serial.as_deref(), Some("SYNTHETIC-USB-001"));
     let disk = &flash.block_devices[0];
     assert_eq!(disk.partitions.len(), 2);
     assert_eq!(disk.partitions[0].part_uuid.as_deref(), Some("PART-A"));

@@ -96,7 +96,10 @@ impl SystemRoot {
             };
             for entry in entries.flatten() {
                 let name = entry.file_name();
-                if name.to_string_lossy().ends_with("-linux-gnu") {
+                // Debian multiarch tuples include x86_64-linux-gnu as well as
+                // variants such as arm-linux-gnueabihf. Stay within direct
+                // children of the standard library roots.
+                if name.to_string_lossy().contains("-linux-") {
                     let candidate = entry.path().join("security");
                     if candidate.is_dir() {
                         directories.push(candidate);
@@ -141,5 +144,16 @@ mod tests {
             root.resolve("/etc/passwd"),
             PathBuf::from("tests/testroot/etc/passwd")
         );
+    }
+
+    #[test]
+    fn discovers_debian_multiarch_security_directory() {
+        let temporary =
+            std::env::temp_dir().join(format!("pam-manager-paths-{}", std::process::id()));
+        let security = temporary.join("usr/lib/test-linux-gnu/security");
+        std::fs::create_dir_all(&security).unwrap();
+        let root = SystemRoot::new(&temporary);
+        assert!(root.module_dirs().contains(&security));
+        std::fs::remove_dir_all(temporary).unwrap();
     }
 }

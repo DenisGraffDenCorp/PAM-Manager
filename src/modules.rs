@@ -24,7 +24,9 @@ pub fn read_modules(
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        installed_names.insert(name.clone());
+        if !installed_names.insert(name.clone()) {
+            continue;
+        }
         let references = all_references.get(&name).cloned().unwrap_or_default();
         let (origin, package_owner) = origin_for(resolver.owner_of(&path));
         modules.push(PamModuleInfo {

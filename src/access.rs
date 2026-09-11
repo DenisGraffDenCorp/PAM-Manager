@@ -27,6 +27,10 @@ pub fn build_user_access(
 fn known_entry_points(services: &[PamServiceInfo]) -> Vec<(EntryPointKind, &PamServiceInfo)> {
     [
         ("sddm", EntryPointKind::Graphical),
+        ("lightdm", EntryPointKind::Graphical),
+        ("lightdm-autologin", EntryPointKind::Graphical),
+        ("gdm-password", EntryPointKind::Graphical),
+        ("gdm-autologin", EntryPointKind::Graphical),
         ("login", EntryPointKind::Console),
         ("sudo", EntryPointKind::PrivilegeElevation),
         ("sshd", EntryPointKind::RemoteShell),
@@ -96,14 +100,14 @@ fn expanded_auth_entries<'a>(
     }
     let mut result = Vec::new();
     for entry in &service.entries {
-        if entry.kind != PamStackKind::Auth {
-            continue;
-        }
-        if matches!(entry.control.as_str(), "include" | "substack") {
+        if entry.kind == PamStackKind::Include
+            || (entry.kind == PamStackKind::Auth
+                && matches!(entry.control.as_str(), "include" | "substack"))
+        {
             if let Some(included) = services.iter().find(|item| item.name == entry.module) {
                 result.extend(expanded_auth_entries(services, included, visited));
             }
-        } else {
+        } else if entry.kind == PamStackKind::Auth {
             result.push(entry);
         }
     }
@@ -265,6 +269,26 @@ mod tests {
         assert_eq!(point.checks.len(), 1);
         assert_eq!(point.checks[0].factor, AuthenticationFactor::Password);
         assert!(!point.has_additional_pam_checks);
+    }
+
+    #[test]
+    fn graphical_entry_points_are_detected_individually_when_present() {
+        let services = [
+            "sddm",
+            "lightdm",
+            "lightdm-autologin",
+            "gdm-password",
+            "gdm-autologin",
+        ]
+        .into_iter()
+        .map(|name| service(name, "auth required pam_unix.so\n"))
+        .collect::<Vec<_>>();
+        let summary = build_user_access(&SystemRoot::new("/missing"), &services, &[user()]);
+        assert_eq!(summary[0].entry_points.len(), 5);
+        for point in &summary[0].entry_points {
+            assert_eq!(point.kind, EntryPointKind::Graphical);
+            assert_eq!(point.checks[0].factor, AuthenticationFactor::Password);
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub mod modules;
 pub mod packages;
 pub mod paths;
 pub mod services;
+pub mod update;
 pub mod users;
 
 use std::fmt;

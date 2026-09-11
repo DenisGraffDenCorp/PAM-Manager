@@ -1,4 +1,4 @@
-use pam_manager::analysis::analyze_with;
+use pam_manager::analysis::{analyze_with, detect_distribution};
 use pam_manager::locale::{Language, Translator};
 use pam_manager::model::{
     AdditionalFileKind, Distribution, FindingSeverity, ModuleOrigin, ModuleState, PamStackKind,
@@ -13,6 +13,10 @@ use std::process::{Command, Stdio};
 
 fn test_root() -> SystemRoot {
     SystemRoot::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot"))
+}
+
+fn kali_root() -> SystemRoot {
+    SystemRoot::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/kaliroot"))
 }
 
 struct FakeOwnerResolver;
@@ -54,6 +58,115 @@ fn users_are_local_entries_with_factual_uid_categories_and_shell_membership() {
     assert_eq!(user("disabled").shell_listed, Some(false));
     assert_eq!(user("bob").shell_listed, Some(true));
     assert_eq!(user("user_with_a_very_long_name").groups.len(), 6);
+}
+
+#[test]
+fn kali_fixture_uses_debian_layout_and_uid_configuration() {
+    let root = kali_root();
+    assert_eq!(detect_distribution(&root), Distribution::Kali);
+    let (ranges, users) = read_users(&root).unwrap();
+    assert_eq!((ranges.regular_min, ranges.system_max), (1000, 999));
+    assert_eq!(
+        users
+            .iter()
+            .find(|user| user.username == "kali")
+            .unwrap()
+            .category,
+        UserCategory::RegularUidRange
+    );
+    assert_eq!(
+        users
+            .iter()
+            .find(|user| user.username == "daemon")
+            .unwrap()
+            .category,
+        UserCategory::OutsideConfiguredRanges
+    );
+    let root_path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/kaliroot");
+    let regular = run(&["--root", root_path, "users"], &[]);
+    assert!(regular.contains("kali"));
+    assert!(!regular.contains("daemon"));
+    let system = run(&["--root", root_path, "users", "--all"], &[]);
+    assert!(system.contains("daemon"));
+    assert!(!system.contains("kali"));
+}
+
+#[test]
+fn kali_include_stack_is_recursive_cycle_safe_and_missing_safe() {
+    let analysis = analyze_with(&kali_root(), &FakeOwnerResolver).unwrap();
+    assert_eq!(analysis.distribution, Distribution::Kali);
+    let passwd = analysis
+        .services
+        .configurations
+        .iter()
+        .find(|service| service.name == "passwd")
+        .unwrap();
+    assert_eq!(direct_includes(passwd), ["common-password"]);
+    let kali = analysis
+        .access
+        .iter()
+        .find(|summary| summary.username == "kali")
+        .unwrap();
+    for service in ["lightdm", "login", "sudo", "sshd"] {
+        let point = kali
+            .entry_points
+            .iter()
+            .find(|point| point.service == service)
+            .unwrap();
+        assert!(point
+            .checks
+            .iter()
+            .any(|check| check.factor == pam_manager::model::AuthenticationFactor::Password));
+    }
+    let lightdm = kali
+        .entry_points
+        .iter()
+        .find(|point| point.service == "lightdm")
+        .unwrap();
+    assert_eq!(lightdm.kind, pam_manager::model::EntryPointKind::Graphical);
+    assert!(lightdm.has_additional_pam_checks);
+    let unix = analysis
+        .modules
+        .iter()
+        .find(|module| module.name == "pam_unix.so")
+        .unwrap();
+    assert_eq!(
+        unix.path.as_deref(),
+        Some(Path::new("/usr/lib/security/pam_unix.so"))
+    );
+    assert_eq!(
+        analysis
+            .modules
+            .iter()
+            .filter(|module| module.name == "pam_unix.so")
+            .count(),
+        1
+    );
+    assert_eq!(
+        analysis
+            .modules
+            .iter()
+            .find(|module| module.name == "pam_permit.so")
+            .unwrap()
+            .path
+            .as_deref(),
+        Some(Path::new("/usr/lib/test-linux-gnu/security/pam_permit.so"))
+    );
+}
+
+#[test]
+fn kali_fixture_renders_russian_and_english_entry_points() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/kaliroot");
+    let ru = run(&["--root", root, "access"], &[]);
+    assert!(ru.contains("Графический вход (lightdm)"));
+    assert!(ru.contains("Пароль"));
+    let en = run(&["--root", root, "--lang=en", "access"], &[]);
+    assert!(en.contains("Graphical sign-in (lightdm)"));
+    assert!(en.contains("Password"));
+    let status = run(&["--root", root, "status"], &[]);
+    assert!(status.contains("pam_device.so        не установлен"));
+    assert!(status.contains("pam_phone.so         не установлен"));
+    assert!(!status.contains("Вход по USB настроен"));
 }
 
 #[test]
@@ -271,6 +384,9 @@ fn empty_enter_navigates_back_only_from_nested_selection_screens() {
 
     let usb = run_interactive(b"4\n\nQ\n");
     assert_eq!(usb.matches("Номер, r — обновить, Enter/b").count(), 1);
+
+    let update = run_interactive(b"7\n\nQ\n");
+    assert_eq!(update.matches("Обновить до последней версии").count(), 1);
 }
 
 #[test]

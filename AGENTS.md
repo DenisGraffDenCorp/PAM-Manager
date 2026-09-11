@@ -60,3 +60,8 @@
 
 - Target Arch Linux and Kali Linux / Debian-based systems.
 - Never assume Arch-specific behavior is universal Linux behavior.
+- Preserve Debian `@include common-*`, direct multiarch PAM module discovery,
+  and `dpkg-query` ownership without recursively scanning `/usr`.
+- Installation and explicit updates may replace only PAM Manager's user-owned
+  Cargo binary. Repository URLs come from canonical package metadata, never
+  user shell interpolation.

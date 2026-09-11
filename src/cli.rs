@@ -6,7 +6,11 @@ use pam_manager::devices::{collect_devices, refresh_device};
 use pam_manager::locale::{Language, Translator};
 use pam_manager::metadata::{source, MetadataScope};
 use pam_manager::model::*;
+use pam_manager::modules::PROJECT_MODULES;
 use pam_manager::paths::SystemRoot;
+use pam_manager::update::{
+    canonical_repository, update_from_repository, SystemUpdateRunner, UpdateError,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt;
@@ -50,6 +54,7 @@ enum Command {
     Service(String),
     Devices,
     Device(String),
+    Update,
     Help,
     Version,
 }
@@ -74,6 +79,9 @@ pub fn run(args: Vec<String>) -> Result<(), CliError> {
     if options.command == Command::Version {
         println!("pam-manager {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    if options.command == Command::Update {
+        return run_update(translator);
     }
     let root = SystemRoot::new(&options.root);
     let color = Color::new(
@@ -211,6 +219,7 @@ fn parse_args(args: Vec<String>, language: Language) -> Result<Options, CliError
                 }
             }
             "--no-color" => no_color = true,
+            "--yes" => {}
             "-h" | "--help" => positional.push("help".into()),
             "-V" | "--version" => positional.push("version".into()),
             value if value.starts_with("--root=") => {
@@ -238,6 +247,7 @@ fn parse_args(args: Vec<String>, language: Language) -> Result<Options, CliError
         Some("service") if positional.len() == 2 => Command::Service(positional[1].clone()),
         Some("devices" | "usb") if positional.len() == 1 => Command::Devices,
         Some("device") if positional.len() == 2 => Command::Device(positional[1].clone()),
+        Some("update") if positional.len() == 1 => Command::Update,
         Some("help") if positional.len() == 1 => Command::Help,
         Some("version") if positional.len() == 1 => Command::Version,
         Some(value) => {
@@ -317,10 +327,94 @@ fn interactive(
                     );
                 }
             }
+            "7" => interactive_update(tr)?,
             "0" | "q" | "quit" => return Ok(()),
             _ => {}
         }
     }
+}
+
+fn interactive_update(tr: Translator) -> Result<(), CliError> {
+    loop {
+        separate_screen();
+        println!("{}", update_view(tr));
+        match normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), tr.language())?.as_str()
+        {
+            "1" => {
+                let message = match run_update(tr) {
+                    Ok(()) => tr.choose(
+                        "PAM Manager обновлён. Перезапустите программу для запуска новой версии.",
+                        "PAM Manager was updated. Restart the program to run the new version.",
+                    ),
+                    Err(error) => {
+                        println!("{error}");
+                        tr.choose(
+                            "Текущая установленная версия не изменена.",
+                            "The currently installed version was not changed.",
+                        )
+                    }
+                };
+                pause_view(message, tr.language())?;
+            }
+            "" | "b" => return Ok(()),
+            _ => {}
+        }
+    }
+}
+
+fn run_update(tr: Translator) -> Result<(), CliError> {
+    update_from_repository(canonical_repository(), &SystemUpdateRunner)
+        .map_err(|error| update_error(tr, error))
+}
+
+fn update_error(tr: Translator, error: UpdateError) -> CliError {
+    let message = match error {
+        UpdateError::RepositoryUnavailable => tr.choose(
+            "canonical GitHub repository ещё не настроен в package metadata",
+            "the canonical GitHub repository is not configured in package metadata",
+        ),
+        UpdateError::MissingCommand("cargo") => tr.choose(
+            "команда cargo не найдена",
+            "the cargo command was not found",
+        ),
+        UpdateError::MissingCommand("git") => {
+            tr.choose("команда git не найдена", "the git command was not found")
+        }
+        UpdateError::MissingCommand(_) => tr.choose(
+            "не найдена необходимая команда",
+            "a required command was not found",
+        ),
+        UpdateError::LaunchFailed(_) => tr.choose(
+            "не удалось запустить cargo install",
+            "could not start cargo install",
+        ),
+        UpdateError::InstallFailed => tr.choose(
+            "cargo install не смог установить обновление",
+            "cargo install could not install the update",
+        ),
+    };
+    CliError::new(tr.language(), message)
+}
+
+fn update_view(tr: Translator) -> String {
+    format!(
+        "{}\n{}\n\n{:<20} {}\n{:<20} {}\n\n  1  {}\n  Enter/b  {}",
+        tr.choose("Обновление", "Update"),
+        line(),
+        tr.choose("Текущая версия", "Current version"),
+        env!("CARGO_PKG_VERSION"),
+        tr.choose("Источник", "Source"),
+        if canonical_repository().is_some() {
+            "GitHub"
+        } else {
+            "—"
+        },
+        tr.choose(
+            "Обновить до последней версии",
+            "Update to the latest version"
+        ),
+        tr.choose("Назад", "Back")
+    )
 }
 
 fn interactive_users(analysis: &PamAnalysis, tr: Translator) -> Result<bool, CliError> {
@@ -502,17 +596,22 @@ fn status_view(
         .filter(|finding| finding.severity == FindingSeverity::Error)
         .count()
         + analysis.status.parse_issue_count;
-    let project = if analysis.status.project_modules.is_empty() {
-        "—".into()
-    } else {
-        analysis
-            .status
-            .project_modules
-            .iter()
-            .map(|module| module.name.clone())
-            .collect::<Vec<_>>()
-            .join("\n    ")
-    };
+    let project = PROJECT_MODULES
+        .iter()
+        .map(|name| {
+            let installed = analysis
+                .modules
+                .iter()
+                .any(|module| module.name == *name && module.path.is_some());
+            let state = if installed {
+                color.green(tr.choose("установлен", "installed"))
+            } else {
+                tr.choose("не установлен", "not installed").into()
+            };
+            format!("{name:<20} {state}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n    ");
     format!("{}\n{}\n\n{}\n  {:<30} {}\n\n{}\n  {:<30} {}\n  {:<30} {}\n\nPAM\n  {}\n    {}\n\n  {:<30} {}\n\nUSB\n  {:<30} {}",
         tr.choose("Статус", "Status"), line(), tr.choose("Пользователи", "Users"), tr.choose("Обычные учётные записи", "Regular accounts"), analysis.status.regular_accounts,
         tr.choose("Вход", "Sign-in"), tr.choose("Точки входа", "Entry points"), analysis.status.entry_points, tr.choose("Пользователи с USB", "Users with USB"), analysis.status.users_with_usb,
@@ -1169,13 +1268,14 @@ fn line() -> String {
 }
 fn main_menu(tr: Translator) -> String {
     format!(
-        "PAM Manager v0.2\n{}\n\n  1  {}\n  2  {}\n  3  {}\n  4  {}\n  5  PAM\n  6  {}\n  0  {}\n",
+        "PAM Manager v0.2\n{}\n\n  1  {}\n  2  {}\n  3  {}\n  4  {}\n  5  PAM\n  6  {}\n  7  {}\n  0  {}\n",
         line(),
         tr.choose("Статус", "Status"),
         tr.choose("Пользователи", "Users"),
         tr.choose("Способы входа", "Sign-in methods"),
         tr.choose("USB-устройства", "USB devices"),
         tr.choose("Язык", "Language"),
+        tr.choose("Обновление", "Update"),
         tr.choose("Выход", "Exit")
     )
 }
@@ -1190,7 +1290,7 @@ fn pam_menu(tr: Translator) -> String {
     )
 }
 fn help(tr: Translator) -> String {
-    format!("PAM Manager v0.2 — {}\n\n{}: pam-manager [OPTIONS] [COMMAND]\n\nstatus | users [--all] | access | modules | module NAME\nservices | service NAME | usb | device ID\n\n--root PATH  --lang ru|en  --no-color", tr.choose("управление пользователями и аутентификацией через PAM (только чтение)", "Linux user and PAM authentication management (read-only)"), tr.choose("Использование", "Usage"))
+    format!("PAM Manager v0.2 — {}\n\n{}: pam-manager [OPTIONS] [COMMAND]\n\nstatus | users [--all] | access | modules | module NAME\nservices | service NAME | usb | device ID | update\n\n--root PATH  --lang ru|en  --no-color", tr.choose("управление пользователями и аутентификацией через PAM (только чтение)", "Linux user and PAM authentication management (read-only)"), tr.choose("Использование", "Usage"))
 }
 fn pause_view(view: &str, language: Language) -> Result<(), CliError> {
     separate_screen();
@@ -1238,8 +1338,9 @@ fn read_error(language: Language, error: pam_manager::ReadError) -> CliError {
 
 #[cfg(test)]
 mod tests {
-    use super::{language_override, parse_args, Command};
+    use super::{language_override, parse_args, update_error, update_view, Command};
     use pam_manager::locale::Language;
+    use pam_manager::update::UpdateError;
     #[test]
     fn parses_product_commands() {
         assert_eq!(
@@ -1261,5 +1362,35 @@ mod tests {
             language_override(&["--lang=EN".into()], Language::Russian).unwrap(),
             Some(Language::English)
         );
+    }
+
+    #[test]
+    fn update_command_and_messages_are_bilingual() {
+        assert_eq!(
+            parse_args(vec!["update".into(), "--yes".into()], Language::Russian)
+                .unwrap()
+                .command,
+            Command::Update
+        );
+        assert!(
+            update_view(pam_manager::locale::Translator::new(Language::Russian))
+                .contains("Обновить до последней версии")
+        );
+        assert!(
+            update_view(pam_manager::locale::Translator::new(Language::English))
+                .contains("Update to the latest version")
+        );
+        assert!(update_error(
+            pam_manager::locale::Translator::new(Language::Russian),
+            UpdateError::MissingCommand("cargo")
+        )
+        .to_string()
+        .contains("cargo не найдена"));
+        assert!(update_error(
+            pam_manager::locale::Translator::new(Language::English),
+            UpdateError::MissingCommand("cargo")
+        )
+        .to_string()
+        .contains("cargo command was not found"));
     }
 }

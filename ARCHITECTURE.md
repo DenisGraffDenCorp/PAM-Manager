@@ -29,7 +29,7 @@ Access layer:
 
 ```text
 UserAccessSummary
-  └─ EntryPoint (sddm/login/sudo/sshd when present)
+  └─ EntryPoint (display manager/login/sudo/sshd when present)
        ├─ AuthenticationCheck
        │    └─ Password | USB device | Phone | unknown PAM module
        └─ CheckRelationship
@@ -41,6 +41,11 @@ Includes разворачиваются только для построения
 допустим лишь для нескольких факторов с простыми `required`/`requisite` controls;
 неоднозначный control flow нескольких факторов даёт `Complex`. Core не
 симулирует PAM actions и не заявляет OR без доказательства.
+
+Debian `@include common-*` хранится как typed include и раскрывается тем же
+cycle-safe механизмом, что Arch `include`/`substack`. Graphical entry points
+включают реально существующие `sddm`, LightDM и GDM PAM services и не
+объединяются между собой.
 
 Project modules не распознаются только по имени. `access.rs` учитывает
 `config=`, PAM user, формат `user VID PID serial` и `allow_unlisted`. Если config
@@ -83,7 +88,13 @@ src/
   device_views.rs  compact USB list/detail presentation
   locale.rs        RU/EN catalog
   render.rs        ANSI-aware bounded tables
+  update.rs        explicit Cargo/Git updater without shell interpolation
 ```
+
+PAM modules ищутся только в стандартных direct directories, включая
+`/usr/lib/security` и Debian multiarch `/usr/lib/<tuple>/security`; recursive
+scan `/usr` не выполняется. Ownership использует read-only `pacman` на Arch и
+`dpkg-query` на Debian/Kali с graceful `Unknown` fallback.
 
 `ServiceInventory::additional_files` остаётся typed diagnostic data и покрыто
 tests, но product UI его не показывает. Source provenance также остаётся в

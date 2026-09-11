@@ -4,6 +4,7 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Distribution {
     Arch,
+    Kali,
     Debian,
     Unknown,
 }

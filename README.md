@@ -6,7 +6,14 @@ PAM Manager развивается как **административный и�
 входа и проверки, техническую PAM-конфигурацию и USB-накопители, пригодные для
 будущей привязки фактора.
 
-Проект поддерживает Arch Linux и Kali/Debian. Обычный просмотр не требует root.
+Поддерживаемые системы:
+
+- Arch Linux;
+- Kali Linux и Debian-family.
+
+Kali compatibility проверяется отдельной fixture и CI-контейнером. Полный
+smoke test на реальном Kali laptop выполняется отдельно. Обычный просмотр не
+требует root.
 
 ## Интерфейс
 
@@ -20,6 +27,7 @@ PAM Manager v0.2
   4  USB-устройства
   5  PAM
   6  Язык
+  7  Обновление
   0  Выход
 ```
 
@@ -36,9 +44,11 @@ PAM Manager v0.2
   accounts доступны вторичным действием или `users --all`;
 - карточку пользователя с UID, группами, Home, Shell и доказуемыми способами
   входа;
-- точки входа `sddm`, `login`, `sudo`, `sshd`, только если соответствующий файл
+- точки входа `sddm`, `lightdm`, `lightdm-autologin`, `gdm-password`,
+  `gdm-autologin`, `login`, `sudo`, `sshd`, только если соответствующий файл
   существует в `/etc/pam.d`;
-- проверки паролем, `pam_device.so`, `pam_phone.so` и неизвестными PAM-модулями;
+- проверки паролем, `pam_device.so`, `pam_phone.so` и отдельное обозначение
+  дополнительных PAM-условий;
 - `И` только для простой последовательности `required`/`requisite`; extended,
   `optional` и `sufficient` не сводятся к ложному AND/OR и обозначаются как
   сложная PAM-схема;
@@ -67,6 +77,7 @@ pam-manager services
 pam-manager service login
 pam-manager usb
 pam-manager device usb:2-9.1
+pam-manager update
 pam-manager --lang en status
 ```
 
@@ -96,18 +107,47 @@ queries и enrichment через `udevadm info` и `blkid`.
 
 ## Установка
 
+Из локального checkout на Arch, Kali или Debian:
+
 ```bash
 ./install.sh
+./install.sh --yes
 ./install.sh --lang en
 ```
 
-Installer не использует sudo и выполняет `cargo install --path . --force`.
+Installer определяет систему через `/etc/os-release` и выполняет
+`cargo install --path . --locked --force`. Если не хватает `cargo`, `rustc` или
+нужного для remote mode `git`, он показывает точный список пакетов и спрашивает
+разрешение перед `sudo pacman` либо `sudo apt-get`. `--yes` разрешает установку
+этих известных dependencies для non-interactive запуска. Installer никогда не
+устанавливает PAM-модули и не изменяет `/etc/pam.d`.
+
+Binary устанавливается в Cargo bin directory (обычно `~/.cargo/bin`). Для bash
+и zsh installer может один раз добавить этот каталог в `~/.bashrc` или
+`~/.zshrc`, не дублируя строку.
+
+Bootstrap через `curl` будет документирован только после публикации реального
+canonical GitHub repository; fake URL намеренно отсутствует.
+
 Ручной вариант:
 
 ```bash
 cargo install --path .
 pam-manager --version
 ```
+
+## Обновление
+
+Явное обновление доступно через `7  Обновление` или:
+
+```bash
+pam-manager update
+```
+
+Updater берёт единственный trusted URL из Cargo package metadata и запускает
+`cargo install --git URL --locked --force` без `sh -c`, root и изменения
+developer checkout. Пока canonical GitHub repository не опубликован, команда
+возвращает понятную ошибку и сохраняет текущий binary.
 
 ## PAM semantics
 
@@ -136,6 +176,29 @@ Tests используют alternative root, fake package ownership и synthetic
 [ARCHITECTURE.md](ARCHITECTURE.md), product roadmap — в
 [docs/PRODUCT.md](docs/PRODUCT.md), provenance — в
 [docs/SOURCES.md](docs/SOURCES.md).
+
+GitHub Actions содержит обычный Linux job и job в официальном
+`kalilinux/kali-rolling`. Kali CI проверяет build, parser, paths и fixture
+behavior, но не заменяет запуск на реальном laptop.
+
+### Smoke test на Kali laptop
+
+После публикации repository и установки:
+
+```bash
+pam-manager --version
+pam-manager status
+pam-manager users
+pam-manager access
+pam-manager usb
+pam-manager modules
+pam-manager services
+```
+
+В интерактивном UI следует проверить фактический `lightdm`, `gdm-password` или
+другой найденный display-manager service, `common-auth`, `common-account`,
+`common-password`, `common-session`, Debian multiarch PAM module paths и package
+ownership через `dpkg-query`.
 
 ## Намеренные ограничения
 

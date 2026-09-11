@@ -1,130 +1,297 @@
 #!/usr/bin/env bash
-# Installs only PAM Manager itself. It never edits PAM configuration or installs packages.
-set -u
+# Installs PAM Manager itself. It never edits PAM, accounts, modules, or devices.
+set -uo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 LANGUAGE="${PAM_MANAGER_LANG:-ru}"
-if [[ "${1:-}" == "--lang" && "${2:-}" =~ ^(ru|en)$ ]]; then
-    LANGUAGE="$2"
-elif [[ "${1:-}" =~ ^--lang=(ru|en)$ ]]; then
-    LANGUAGE="${BASH_REMATCH[1]}"
+ASSUME_YES=0
+SELF_TEST=0
+# Filled with the audited public URL when the canonical repository is published.
+DEFAULT_REPOSITORY=""
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        --yes) ASSUME_YES=1 ;;
+        --self-test) SELF_TEST=1 ;;
+        --lang=ru|--lang=en) LANGUAGE="${1#--lang=}" ;;
+        --lang)
+            shift
+            if [[ "${1:-}" != "ru" && "${1:-}" != "en" ]]; then
+                printf '%s\n' "--lang requires ru or en" >&2
+                exit 2
+            fi
+            LANGUAGE="$1"
+            ;;
+        --help)
+            printf '%s\n' "Usage: install.sh [--yes] [--lang=ru|en]"
+            exit 0
+            ;;
+        *)
+            printf 'Unknown option: %s\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
+if [[ -n "$SCRIPT_SOURCE" ]]; then
+    SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_SOURCE")" 2>/dev/null && pwd || printf '%s' '')"
+else
+    SCRIPT_DIR=""
 fi
 
 say() {
     if [[ "$LANGUAGE" == "en" ]]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi
 }
 
+os_release_file() {
+    printf '%s' "${PAM_MANAGER_OS_RELEASE:-/etc/os-release}"
+}
+
 detect_system() {
-    local distro_id="" distro_like=""
-    if [[ -r /etc/os-release ]]; then
-        # os-release is distribution-owned data; values are not executed.
-        distro_id="$(sed -n 's/^ID=//p' /etc/os-release | head -n 1 | tr -d '\"')"
-        distro_like="$(sed -n 's/^ID_LIKE=//p' /etc/os-release | head -n 1 | tr -d '\"')"
+    local file distro_id="" distro_like=""
+    file="$(os_release_file)"
+    if [[ -r "$file" ]]; then
+        distro_id="$(sed -n 's/^ID=//p' "$file" | head -n 1 | tr -d '\"')"
+        distro_like="$(sed -n 's/^ID_LIKE=//p' "$file" | head -n 1 | tr -d '\"')"
     fi
     case " $distro_id $distro_like " in
-        *" arch "*) printf '%s' "Arch Linux" ;;
-        *" kali "*) printf '%s' "Kali Linux" ;;
-        *" debian "*) printf '%s' "Debian" ;;
+        *" arch "*) printf '%s' "arch" ;;
+        *" kali "*) printf '%s' "kali" ;;
+        *" debian "*) printf '%s' "debian" ;;
+        *) printf '%s' "unknown" ;;
+    esac
+}
+
+system_label() {
+    case "$1" in
+        arch) printf '%s' "Arch Linux" ;;
+        kali) printf '%s' "Kali Linux" ;;
+        debian) printf '%s' "Debian" ;;
         *) printf '%s' "Unknown" ;;
     esac
 }
 
 cargo_bin_dir() {
-    if [[ -n "${CARGO_HOME:-}" ]]; then printf '%s/bin' "$CARGO_HOME"; else printf '%s/.cargo/bin' "$HOME"; fi
+    if [[ -n "${CARGO_INSTALL_ROOT:-}" ]]; then
+        printf '%s/bin' "$CARGO_INSTALL_ROOT"
+    elif [[ -n "${CARGO_HOME:-}" ]]; then
+        printf '%s/bin' "$CARGO_HOME"
+    else
+        printf '%s/.cargo/bin' "$HOME"
+    fi
 }
 
-check_environment() {
-    say "Проверка окружения" "Environment check"
-    say "  Система: $(detect_system)" "  System: $(detect_system)"
-    if command -v cargo >/dev/null 2>&1; then
-        say "  Cargo: найден ($(cargo --version))" "  Cargo: found ($(cargo --version))"
+local_source_available() {
+    [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/Cargo.toml" ]] &&
+        grep -Fq 'name = "pam-manager"' "$SCRIPT_DIR/Cargo.toml"
+}
+
+canonical_repository() {
+    if [[ -n "${PAM_MANAGER_REPOSITORY:-}" ]]; then
+        printf '%s' "$PAM_MANAGER_REPOSITORY"
+    elif local_source_available; then
+        sed -n 's/^repository = "\([^"]*\)"/\1/p' "$SCRIPT_DIR/Cargo.toml" | head -n 1
     else
-        say "  Cargo: не найден. Установите Rust и Cargo по официальной инструкции: https://www.rust-lang.org/tools/install" \
-            "  Cargo: not found. Install Rust and Cargo using the official instructions: https://www.rust-lang.org/tools/install"
+        printf '%s' "$DEFAULT_REPOSITORY"
     fi
-    local bin_dir
-    bin_dir="$(cargo_bin_dir)"
-    case ":$PATH:" in
-        *":$bin_dir:"*) say "  PATH: $bin_dir доступен" "  PATH: $bin_dir is present" ;;
-        *) say "  PATH: $bin_dir отсутствует" "  PATH: $bin_dir is missing" ;;
+}
+
+dependency_packages() {
+    local distro="$1" command="$2"
+    case "$distro:$command" in
+        arch:cargo|arch:rustc) printf '%s' "rust" ;;
+        arch:git) printf '%s' "git" ;;
+        kali:cargo|debian:cargo) printf '%s' "cargo" ;;
+        kali:rustc|debian:rustc) printf '%s' "rustc" ;;
+        kali:git|debian:git) printf '%s' "git" ;;
+        *) printf '%s' "$command" ;;
     esac
-    printf '\n'
-    say "Инструменты Device Inspector" "Device Inspector tools"
-    check_tool udevadm "recommended"
-    check_tool blkid "optional"
-    check_tool lsblk "optional"
-    check_tool lsusb "optional"
-    check_tool bluetoothctl "optional"
 }
 
-check_tool() {
-    local name="$1" importance="$2"
-    if command -v "$name" >/dev/null 2>&1; then
-        say "  $name: доступен" "  $name: available"
-    else
-        say "  $name: недоступен ($importance; installer ничего не устанавливает)" \
-            "  $name: unavailable ($importance; the installer installs nothing automatically)"
+required_commands() {
+    printf '%s\n' cargo rustc
+    if ! local_source_available; then printf '%s\n' git; fi
+}
+
+missing_commands() {
+    local command
+    while IFS= read -r command; do
+        command -v "$command" >/dev/null 2>&1 || printf '%s\n' "$command"
+    done < <(required_commands)
+}
+
+run_privileged() {
+    if [[ "$EUID" -eq 0 ]]; then "$@"; else sudo "$@"; fi
+}
+
+install_dependencies() {
+    local distro answer="" command package
+    local -a missing packages
+    distro="$(detect_system)"
+    mapfile -t missing < <(missing_commands)
+    if [[ "${#missing[@]}" -eq 0 ]]; then return 0; fi
+
+    say "Не хватает компонентов:" "Missing components:"
+    printf '  %s\n' "${missing[@]}"
+    packages=()
+    for command in "${missing[@]}"; do
+        package="$(dependency_packages "$distro" "$command")"
+        if [[ ! " ${packages[*]} " =~ " $package " ]]; then packages+=("$package"); fi
+    done
+    say "Для установки потребуются пакеты: ${packages[*]}" \
+        "The following packages are required: ${packages[*]}"
+    if [[ "$distro" == "unknown" ]]; then
+        say "Установите их package manager вашей системы и повторите запуск." \
+            "Install them with your system package manager and run this installer again."
+        return 1
     fi
+    if [[ "$ASSUME_YES" -ne 1 ]]; then
+        if [[ ! -t 0 ]]; then
+            say "Повторите с --yes для разрешения установки dependencies." \
+                "Run again with --yes to allow dependency installation."
+            return 1
+        fi
+        if [[ "$LANGUAGE" == "en" ]]; then
+            read -r -p "Install required dependencies? [y/N] " answer
+        else
+            read -r -p "Установить необходимые зависимости? [y/N] " answer
+        fi
+        [[ "${answer,,}" == "y" || "${answer,,}" == "yes" ]] || return 1
+    fi
+    case "$distro" in
+        arch) run_privileged pacman -S --needed "${packages[@]}" ;;
+        kali|debian)
+            run_privileged apt-get update && run_privileged apt-get install -y "${packages[@]}"
+            ;;
+    esac
+}
+
+shell_rc_file() {
+    local shell_name="${1##*/}"
+    case "$shell_name" in
+        bash) printf '%s/.bashrc' "$HOME" ;;
+        zsh) printf '%s/.zshrc' "$HOME" ;;
+        *) return 1 ;;
+    esac
+}
+
+path_contains() {
+    case ":$1:" in *":$2:"*) return 0 ;; *) return 1 ;; esac
 }
 
 offer_path_update() {
-    local bin_dir line shell_name shell_file answer
+    local bin_dir line shell_file answer=""
     bin_dir="$(cargo_bin_dir)"
-    case ":$PATH:" in *":$bin_dir:"*) return 0 ;; esac
+    path_contains "$PATH" "$bin_dir" && return 0
+    shell_file="$(shell_rc_file "${SHELL:-}" 2>/dev/null || true)"
     say "PAM Manager установлен, но $bin_dir отсутствует в PATH." \
         "PAM Manager is installed, but $bin_dir is not in PATH."
+    if [[ -z "$shell_file" || ! -t 0 ]]; then
+        say "Добавьте $bin_dir в PATH. Binary: $bin_dir/pam-manager" \
+            "Add $bin_dir to PATH. Binary: $bin_dir/pam-manager"
+        return 0
+    fi
     if [[ "$LANGUAGE" == "en" ]]; then
-        read -r -p "Add it automatically? [y/N] " answer
+        read -r -p "Add it to $shell_file? [y/N] " answer
     else
-        read -r -p "Добавить автоматически? [y/N] " answer
+        read -r -p "Добавить путь в $shell_file? [y/N] " answer
     fi
     [[ "${answer,,}" == "y" || "${answer,,}" == "yes" ]] || return 0
-    shell_name="${SHELL:-}"
-    shell_name="${shell_name##*/}"
-    case "$shell_name" in
-        bash) shell_file="$HOME/.bashrc" ;;
-        zsh) shell_file="$HOME/.zshrc" ;;
-        *)
-            say "Shell $shell_name не поддерживается для автоматического изменения; добавьте $bin_dir вручную." \
-                "Shell $shell_name is not supported for automatic changes; add $bin_dir manually."
-            return 0
-            ;;
-    esac
-    line='export PATH="$HOME/.cargo/bin:$PATH"'
-    if [[ -n "${CARGO_HOME:-}" ]]; then line="export PATH=\"$bin_dir:\$PATH\""; fi
+    line="export PATH=\"$bin_dir:\$PATH\""
     if [[ ! -f "$shell_file" ]] || ! grep -Fqx "$line" "$shell_file"; then
         printf '\n%s\n' "$line" >> "$shell_file"
     fi
-    say "PATH обновлён в $shell_file. Откройте новую shell session или выполните: source $shell_file" \
-        "PATH updated in $shell_file. Open a new shell session or run: source $shell_file"
+    say "PATH обновлён. Выполните: source $shell_file" \
+        "PATH updated. Run: source $shell_file"
 }
 
-install_or_update() {
-    if ! command -v cargo >/dev/null 2>&1; then
-        say "Cargo не найден; установка не запущена." "Cargo was not found; installation was not started."
-        return 1
-    fi
-    say "Установка/обновление из текущего каталога с исходным кодом..." \
-        "Installing/updating from the current source checkout..."
-    cargo install --path "$SCRIPT_DIR" --force || return 1
-    local installed_binary
-    installed_binary="$(cargo_bin_dir)/pam-manager"
-    if command -v pam-manager >/dev/null 2>&1; then
-        pam-manager --version
-    elif [[ -x "$installed_binary" ]]; then
-        "$installed_binary" --version
+install_pam_manager() {
+    local repository installed_binary
+    install_dependencies || return 1
+    if local_source_available; then
+        say "Установка из текущего source checkout..." \
+            "Installing from the current source checkout..."
+        cargo install --path "$SCRIPT_DIR" --locked --force || return 1
     else
-        say "Cargo завершился, но binary pam-manager не найден." \
-            "Cargo finished, but the pam-manager binary was not found."
+        repository="$(canonical_repository)"
+        if [[ -z "$repository" ]]; then
+            say "Canonical GitHub repository не настроен; remote installation недоступна." \
+                "The canonical GitHub repository is not configured; remote installation is unavailable."
+            return 1
+        fi
+        say "Установка из $repository..." "Installing from $repository..."
+        cargo install --git "$repository" --locked --force || return 1
+    fi
+    installed_binary="$(cargo_bin_dir)/pam-manager"
+    if [[ ! -x "$installed_binary" ]]; then
+        say "Cargo завершился, но binary не найден: $installed_binary" \
+            "Cargo finished, but the binary was not found: $installed_binary"
         return 1
     fi
+    printf '\n'
+    "$installed_binary" --version || return 1
+    printf '\n'
+    say "PAM Manager v0.2.0 установлен." "PAM Manager v0.2.0 installed."
+    say "Запуск:" "Run:"
+    printf '  pam-manager\n'
     offer_path_update
 }
+
+check_environment() {
+    local distro command state
+    distro="$(detect_system)"
+    say "Система: $(system_label "$distro")" "System: $(system_label "$distro")"
+    for command in cargo rustc git udevadm blkid; do
+        if command -v "$command" >/dev/null 2>&1; then state="ok"; else state="—"; fi
+        printf '  %-10s %s\n' "$command" "$state"
+    done
+}
+
+self_test() {
+    local temporary current_path current_script_dir
+    temporary="$(mktemp -d)"
+    printf 'ID=arch\n' > "$temporary/arch"
+    printf 'ID=kali\nID_LIKE=debian\n' > "$temporary/kali"
+    printf 'ID=debian\n' > "$temporary/debian"
+    printf 'ID=other\n' > "$temporary/unknown"
+    [[ "$(PAM_MANAGER_OS_RELEASE="$temporary/arch" detect_system)" == "arch" ]]
+    [[ "$(PAM_MANAGER_OS_RELEASE="$temporary/kali" detect_system)" == "kali" ]]
+    [[ "$(PAM_MANAGER_OS_RELEASE="$temporary/debian" detect_system)" == "debian" ]]
+    [[ "$(PAM_MANAGER_OS_RELEASE="$temporary/unknown" detect_system)" == "unknown" ]]
+    [[ "$(shell_rc_file /bin/bash)" == "$HOME/.bashrc" ]]
+    [[ "$(shell_rc_file /bin/zsh)" == "$HOME/.zshrc" ]]
+    [[ "$(dependency_packages kali cargo)" == "cargo" ]]
+    [[ "$(dependency_packages debian rustc)" == "rustc" ]]
+    [[ "$(dependency_packages arch cargo)" == "rust" ]]
+    path_contains "/usr/bin:$HOME/.cargo/bin" "$HOME/.cargo/bin"
+    ! path_contains "/usr/bin" "$HOME/.cargo/bin"
+    current_path="$PATH"
+    current_script_dir="$SCRIPT_DIR"
+    SCRIPT_DIR=""
+    PATH="$temporary"
+    [[ "$(missing_commands)" == *"cargo"* ]]
+    PATH="$current_path"
+    SCRIPT_DIR="$current_script_dir"
+    command -v cargo >/dev/null 2>&1 && [[ "$(missing_commands)" != *"cargo"* ]]
+    rm -r -- "$temporary"
+    printf '%s\n' "install.sh self-test: ok"
+}
+
+if [[ "$SELF_TEST" -eq 1 ]]; then
+    self_test
+    exit 0
+fi
+
+if [[ ! -t 0 ]]; then
+    install_pam_manager
+    exit $?
+fi
 
 while true; do
     printf '\n'
     say "Установщик PAM Manager" "PAM Manager installer"
-    say "Система: $(detect_system)" "System: $(detect_system)"
+    say "Система: $(system_label "$(detect_system)")" \
+        "System: $(system_label "$(detect_system)")"
     printf '\n'
     say "  1  Установить / обновить PAM Manager" "  1  Install / update PAM Manager"
     say "  2  Проверить окружение" "  2  Check environment"
@@ -132,7 +299,7 @@ while true; do
     printf '\n'
     if [[ "$LANGUAGE" == "en" ]]; then read -r -p "Select: " choice; else read -r -p "Выберите пункт: " choice; fi
     case "${choice,,}" in
-        1) install_or_update ;;
+        1) install_pam_manager ;;
         2) check_environment ;;
         0|q|quit) exit 0 ;;
         *) say "Выберите доступный пункт." "Choose an available item." ;;

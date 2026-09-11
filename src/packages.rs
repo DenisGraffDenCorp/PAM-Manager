@@ -36,7 +36,7 @@ impl SystemPackageOwnerResolver {
                 Distribution::Arch => find_executable("pacman")
                     .map(Backend::Pacman)
                     .unwrap_or(Backend::None),
-                Distribution::Debian => find_executable("dpkg-query")
+                Distribution::Kali | Distribution::Debian => find_executable("dpkg-query")
                     .map(Backend::DpkgQuery)
                     .unwrap_or(Backend::None),
                 Distribution::Unknown => find_executable("pacman")
@@ -156,7 +156,8 @@ fn find_executable(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_failed_query, is_pam_core_package, Ownership};
+    use super::{classify_failed_query, is_pam_core_package, query_dpkg, Ownership};
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn recognizes_arch_and_debian_pam_packages() {
@@ -179,5 +180,42 @@ mod tests {
             classify_failed_query(b"database is locked", "No package owns", "failed"),
             Ownership::Unknown(_)
         ));
+    }
+
+    #[test]
+    fn dpkg_query_backend_parses_multiarch_owner_and_keeps_unknown_failures() {
+        let directory =
+            std::env::temp_dir().join(format!("pam-manager-dpkg-query-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let owned = directory.join("owned");
+        std::fs::write(
+            &owned,
+            "#!/bin/sh\nprintf '%s\\n' 'libpam-modules:amd64: /usr/lib/x86_64-linux-gnu/security/pam_unix.so'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&owned, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            query_dpkg(
+                &owned,
+                std::path::Path::new("/usr/lib/x86_64-linux-gnu/security/pam_unix.so")
+            ),
+            Ownership::Owned {
+                package: "libpam-modules:amd64".into(),
+                pam_core: true
+            }
+        );
+
+        let failed = directory.join("failed");
+        std::fs::write(
+            &failed,
+            "#!/bin/sh\nprintf '%s\\n' 'database unavailable' >&2\nexit 2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&failed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(
+            query_dpkg(&failed, std::path::Path::new("/test")),
+            Ownership::Unknown(_)
+        ));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
