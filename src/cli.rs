@@ -81,7 +81,9 @@ pub fn run(args: Vec<String>) -> Result<(), CliError> {
         return Ok(());
     }
     if options.command == Command::Update {
-        return run_update(translator);
+        run_update(translator)?;
+        println!("{}", update_success(translator));
+        return Ok(());
     }
     let root = SystemRoot::new(&options.root);
     let color = Color::new(
@@ -342,10 +344,7 @@ fn interactive_update(tr: Translator) -> Result<(), CliError> {
         {
             "1" => {
                 let message = match run_update(tr) {
-                    Ok(()) => tr.choose(
-                        "PAM Manager обновлён. Перезапустите программу для запуска новой версии.",
-                        "PAM Manager was updated. Restart the program to run the new version.",
-                    ),
+                    Ok(()) => update_success(tr),
                     Err(error) => {
                         println!("{error}");
                         tr.choose(
@@ -360,6 +359,13 @@ fn interactive_update(tr: Translator) -> Result<(), CliError> {
             _ => {}
         }
     }
+}
+
+fn update_success(tr: Translator) -> &'static str {
+    tr.choose(
+        "PAM Manager обновлён. Перезапустите программу для запуска новой версии.",
+        "PAM Manager was updated. Restart the program to run the new version.",
+    )
 }
 
 fn run_update(tr: Translator) -> Result<(), CliError> {
@@ -1338,7 +1344,9 @@ fn read_error(language: Language, error: pam_manager::ReadError) -> CliError {
 
 #[cfg(test)]
 mod tests {
-    use super::{language_override, parse_args, update_error, update_view, Command};
+    use super::{
+        language_override, parse_args, update_error, update_success, update_view, Command,
+    };
     use pam_manager::locale::Language;
     use pam_manager::update::UpdateError;
     #[test]
@@ -1375,6 +1383,14 @@ mod tests {
         assert!(
             update_view(pam_manager::locale::Translator::new(Language::Russian))
                 .contains("Обновить до последней версии")
+        );
+        assert!(
+            update_success(pam_manager::locale::Translator::new(Language::Russian))
+                .contains("Перезапустите программу")
+        );
+        assert!(
+            update_success(pam_manager::locale::Translator::new(Language::English))
+                .contains("Restart the program")
         );
         assert!(
             update_view(pam_manager::locale::Translator::new(Language::English))
