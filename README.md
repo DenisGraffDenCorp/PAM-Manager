@@ -126,8 +126,20 @@ Binary устанавливается в Cargo bin directory (обычно `~/.c
 и zsh installer может один раз добавить этот каталог в `~/.bashrc` или
 `~/.zshrc`, не дублируя строку.
 
-Bootstrap через `curl` будет документирован только после публикации реального
-canonical GitHub repository; fake URL намеренно отсутствует.
+Первичная установка с canonical GitHub repository на Arch, Kali или Debian:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/DenisGraffDenCorp/PAM-Manager/master/install.sh | bash -s -- --yes
+```
+
+`--yes` разрешает installer установить только отсутствующие build dependencies.
+Без автоматической установки dependencies:
+
+```bash
+git clone https://github.com/DenisGraffDenCorp/PAM-Manager.git
+cd PAM-Manager
+./install.sh
+```
 
 Ручной вариант:
 
@@ -144,10 +156,10 @@ pam-manager --version
 pam-manager update
 ```
 
-Updater берёт единственный trusted URL из Cargo package metadata и запускает
+Updater берёт trusted URL
+`https://github.com/DenisGraffDenCorp/PAM-Manager` из Cargo package metadata и запускает
 `cargo install --git URL --locked --force` без `sh -c`, root и изменения
-developer checkout. Пока canonical GitHub repository не опубликован, команда
-возвращает понятную ошибку и сохраняет текущий binary.
+developer checkout. Ошибка сети или сборки сохраняет текущий binary.
 
 ## PAM semantics
 
@@ -183,7 +195,7 @@ behavior, но не заменяет запуск на реальном laptop.
 
 ### Smoke test на Kali laptop
 
-После публикации repository и установки:
+После установки:
 
 ```bash
 pam-manager --version

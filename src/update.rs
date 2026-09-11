@@ -153,6 +153,14 @@ mod tests {
     }
 
     #[test]
+    fn package_metadata_contains_the_canonical_repository() {
+        assert_eq!(
+            canonical_repository(),
+            Some("https://github.com/DenisGraffDenCorp/PAM-Manager")
+        );
+    }
+
+    #[test]
     fn missing_tools_and_repository_are_reported_before_launch() {
         let runner = successful_runner();
         assert_eq!(

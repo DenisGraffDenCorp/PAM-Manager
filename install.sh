@@ -5,8 +5,7 @@ set -uo pipefail
 LANGUAGE="${PAM_MANAGER_LANG:-ru}"
 ASSUME_YES=0
 SELF_TEST=0
-# Filled with the audited public URL when the canonical repository is published.
-DEFAULT_REPOSITORY=""
+DEFAULT_REPOSITORY="https://github.com/DenisGraffDenCorp/PAM-Manager"
 while [[ "$#" -gt 0 ]]; do
     case "$1" in
         --yes) ASSUME_YES=1 ;;
@@ -263,6 +262,7 @@ self_test() {
     [[ "$(dependency_packages kali cargo)" == "cargo" ]]
     [[ "$(dependency_packages debian rustc)" == "rustc" ]]
     [[ "$(dependency_packages arch cargo)" == "rust" ]]
+    [[ "$(canonical_repository)" == "$DEFAULT_REPOSITORY" ]]
     path_contains "/usr/bin:$HOME/.cargo/bin" "$HOME/.cargo/bin"
     ! path_contains "/usr/bin" "$HOME/.cargo/bin"
     current_path="$PATH"
