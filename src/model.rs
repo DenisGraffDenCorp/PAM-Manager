@@ -163,6 +163,9 @@ pub struct PamStatus {
     pub project_modules: Vec<PamModuleInfo>,
     pub module_findings: Vec<ModuleFinding>,
     pub parse_issue_count: usize,
+    pub regular_accounts: usize,
+    pub entry_points: usize,
+    pub users_with_usb: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -173,4 +176,57 @@ pub struct PamAnalysis {
     pub modules: Vec<PamModuleInfo>,
     pub services: ServiceInventory,
     pub status: PamStatus,
+    pub access: Vec<UserAccessSummary>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EntryPointKind {
+    Graphical,
+    Console,
+    PrivilegeElevation,
+    RemoteShell,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AuthenticationFactor {
+    Password,
+    UsbDevice,
+    Phone,
+    UnknownModule(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthenticationCheck {
+    pub factor: AuthenticationFactor,
+    pub module: String,
+    pub control: String,
+    pub devices: Vec<DeviceBinding>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceBinding {
+    pub vendor_id: String,
+    pub product_id: String,
+    pub serial: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckRelationship {
+    Single,
+    AllRequired,
+    Complex,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccessEntryPoint {
+    pub kind: EntryPointKind,
+    pub service: String,
+    pub checks: Vec<AuthenticationCheck>,
+    pub relationship: CheckRelationship,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UserAccessSummary {
+    pub username: String,
+    pub entry_points: Vec<AccessEntryPoint>,
 }

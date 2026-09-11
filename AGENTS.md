@@ -3,6 +3,10 @@
 ## Product
 
 - PAM Manager is a product, not a disposable teaching script.
+- Its primary flow is user → sign-in entry point → authentication checks → PAM
+  modules → linked factors. PAM and USB technical views are secondary.
+- Version v0.2 is product cleanup plus a read-only access summary, not a new
+  release or a hardware-report milestone.
 - Keep the CLI minimal and understandable; do not add visual noise for decoration.
 - Do not hide important information without a concrete reason.
 - A user who opens a section must be able to see that section's complete data.
@@ -27,8 +31,9 @@
   RU/EN text. Without one, metadata must say that purpose is unverified.
 - Group physical USB devices through sysfs parent relationships. Never use an
   `/dev/sdX` prefix alone as proof of USB storage.
-- Identifier assessments are qualitative typed data. Device-reported serials,
-  UUIDs and paths must never be presented as cryptographic hardware proof.
+- USB product inventory contains only Mass Storage candidates correlated through
+  sysfs parents. Device-reported serials and media UUIDs are enrollment signals,
+  never cryptographic hardware proof.
 
 ## Code quality
 
@@ -48,8 +53,8 @@
   `PAM service configuration`, not `Active service`, without runtime evidence.
 - Multiline cells must preserve every list item; narrow terminals may hide only
   secondary columns, never semantic rows or referenced service names.
-- `Devices` means physical devices matched through supported interfaces, not
-  every kernel object. Raw views use an explicit whitelist.
+- `USB devices` means storage candidates for future enrollment, not every kernel
+  object. Do not add report-style raw/security/topology views to the normal UI.
 
 ## Platform support
 

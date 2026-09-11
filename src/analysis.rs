@@ -1,3 +1,4 @@
+use crate::access::build_user_access;
 use crate::model::{
     Distribution, FindingSeverity, ModuleFinding, ModuleState, PamAnalysis, PamStatus,
 };
@@ -21,6 +22,7 @@ pub fn analyze_with(root: &SystemRoot, resolver: &dyn PackageOwnerResolver) -> R
     let services = read_services(root, distribution)?;
     let modules = read_modules(root, &services.configurations, resolver)?;
     let module_findings = unavailable_module_findings(&modules);
+    let access = build_user_access(root, &services.configurations, &users);
     let project_modules = modules
         .iter()
         .filter(|module| PROJECT_MODULES.contains(&module.name.as_str()))
@@ -40,6 +42,27 @@ pub fn analyze_with(root: &SystemRoot, resolver: &dyn PackageOwnerResolver) -> R
             .iter()
             .map(|service| service.parse_issues.len())
             .sum(),
+        regular_accounts: users
+            .iter()
+            .filter(|user| {
+                user.category == crate::model::UserCategory::RegularUidRange
+                    && user.shell_listed != Some(false)
+            })
+            .count(),
+        entry_points: access
+            .first()
+            .map_or(0, |summary| summary.entry_points.len()),
+        users_with_usb: access
+            .iter()
+            .filter(|summary| {
+                summary.entry_points.iter().any(|entry| {
+                    entry
+                        .checks
+                        .iter()
+                        .any(|check| check.factor == crate::model::AuthenticationFactor::UsbDevice)
+                })
+            })
+            .count(),
     };
     Ok(PamAnalysis {
         distribution,
@@ -48,6 +71,7 @@ pub fn analyze_with(root: &SystemRoot, resolver: &dyn PackageOwnerResolver) -> R
         modules,
         services,
         status,
+        access,
     })
 }
 

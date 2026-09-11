@@ -3,9 +3,9 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("pam-manager supports Linux only");
 
+pub mod access;
 pub mod analysis;
 pub mod device_model;
-pub mod device_security;
 pub mod devices;
 pub mod locale;
 pub mod metadata;

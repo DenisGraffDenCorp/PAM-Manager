@@ -3,8 +3,9 @@
 Этот файл перечисляет статические первичные источники, на которых основаны
 встроенные пояснения. PAM Manager не обращается к сети во время анализа.
 Короткий текст в UI является пересказом, а не цитатой. Если назначение не
-подтверждено источником, metadata явно содержит `Unverified` и показывает:
-`Назначение не подтверждено доступным источником.`
+подтверждено источником, metadata явно содержит `Unverified`. Основной UI
+показывает для такого краткого описания `—`; provenance остаётся доступным коду,
+tests и документации.
 
 ## Source registry
 
@@ -41,7 +42,7 @@
 | `pam_systemd` | systemd `pam_systemd(8)` | verified, generic |
 | `pam_systemd_home` | systemd `pam_systemd_home(8)` | verified, generic |
 | `pam_lastlog2` | util-linux upstream | verified, generic |
-| `pam_phone`, `pam_device` | none registered | explicitly unverified |
+| `pam_phone`, `pam_device` | доступные project sources проверены для access logic; внешнего authoritative description source нет | purpose metadata остаётся explicitly unverified |
 | every other module | none registered | explicitly unverified; no inference from filename |
 
 ## Service metadata audit

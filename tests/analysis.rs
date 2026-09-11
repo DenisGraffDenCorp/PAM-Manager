@@ -133,6 +133,49 @@ fn module_origin_references_and_unavailable_severity_are_distinct() {
     assert_eq!(severity("pam_extended_missing.so"), FindingSeverity::Review);
 }
 
+#[test]
+fn access_summary_respects_module_configuration_and_complex_controls() {
+    let analysis = analyze_with(&test_root(), &FakeOwnerResolver).unwrap();
+    let alice = analysis
+        .access
+        .iter()
+        .find(|summary| summary.username == "alice")
+        .unwrap();
+    let login = alice
+        .entry_points
+        .iter()
+        .find(|point| point.service == "login")
+        .unwrap();
+    assert!(login
+        .checks
+        .iter()
+        .any(|check| check.factor == pam_manager::model::AuthenticationFactor::Phone));
+    let phone = login
+        .checks
+        .iter()
+        .find(|check| check.factor == pam_manager::model::AuthenticationFactor::Phone)
+        .unwrap();
+    assert_eq!(phone.devices[0].serial, "PHONE-A");
+    assert_eq!(
+        login.relationship,
+        pam_manager::model::CheckRelationship::Complex
+    );
+    let bob = analysis
+        .access
+        .iter()
+        .find(|summary| summary.username == "bob")
+        .unwrap();
+    let login = bob
+        .entry_points
+        .iter()
+        .find(|point| point.service == "login")
+        .unwrap();
+    assert!(!login
+        .checks
+        .iter()
+        .any(|check| check.factor == pam_manager::model::AuthenticationFactor::Phone));
+}
+
 fn run(args: &[&str], environment: &[(&str, &str)]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pam-manager"));
     command.args(args).env("NO_COLOR", "1");
@@ -153,15 +196,15 @@ fn default_is_russian_and_english_override_translates_semantics() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
     let temporary_home = tempfile_path("missing-language-home");
     let ru = run(&["--root", root, "status"], &[("HOME", &temporary_home)]);
-    assert!(ru.contains("Статус PAM Manager"));
-    assert!(ru.contains("Конфигурации PAM-сервисов"));
+    assert!(ru.contains("Статус"));
+    assert!(ru.contains("Обычные учётные записи"));
     let en = run(
         &["--root", root, "--lang", "en", "modules"],
         &[("HOME", &temporary_home)],
     );
     assert!(en.contains("PAM modules"));
     assert!(en.contains("REFERENCED IN"));
-    assert!(en.contains("Optional module unavailable"));
+    assert!(en.contains("optional module unavailable"));
 }
 
 #[test]
@@ -178,7 +221,8 @@ fn persisted_language_is_used_and_uppercase_back_navigation_works() {
         &["--root", root, "status"],
         &[("XDG_CONFIG_HOME", config_home.to_str().unwrap())],
     );
-    assert!(status.contains("PAM Manager status"));
+    assert!(status.contains("Status"));
+    assert!(status.contains("Regular accounts"));
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_pam-manager"))
         .args(["--root", root])
@@ -193,7 +237,7 @@ fn persisted_language_is_used_and_uppercase_back_navigation_works() {
         .stdin
         .as_mut()
         .unwrap()
-        .write_all(b"2\nB\n0\n")
+        .write_all(b"2\nB\nQ\n")
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
@@ -225,25 +269,30 @@ fn module_table_preserves_every_reference_without_ellipsis() {
 }
 
 #[test]
-fn users_command_always_shows_all_local_accounts() {
+fn users_default_is_regular_and_system_accounts_are_secondary() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
     let stdout = run(&["--root", root, "users"], &[]);
-    assert!(stdout.contains("root"));
-    assert!(stdout.contains("service"));
-    assert!(stdout.contains("disabled"));
-    assert!(stdout.contains("Обычный UID-диапазон"));
+    assert!(!stdout.contains("root"));
+    assert!(!stdout.contains("service"));
+    assert!(stdout.contains("alice"));
+    assert!(stdout.contains("bob"));
+    assert!(!stdout.contains("disabled"));
+    let system = run(&["--root", root, "users", "--all"], &[]);
+    assert!(system.contains("root"));
+    assert!(system.contains("service"));
+    assert!(system.contains("disabled"));
+    assert!(!system.contains("alice"));
 }
 
 #[test]
-fn additional_files_are_visible_but_not_status_metric() {
+fn backup_like_files_are_absent_from_main_configuration_ui() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
     let services = run(&["--root", root, "services"], &[]);
-    assert!(services.contains("Дополнительные файлы"));
-    assert!(services.contains("sddm.bak.20260101"));
-    assert!(services.contains("su.pacnew"));
-    let status = run(&["--root", root, "status"], &[]);
-    assert!(!status.contains("ignored"));
-    assert!(!status.contains("Игнор"));
+    assert!(!services.contains("Дополнительные файлы"));
+    assert!(!services.contains("sddm.bak.20260101"));
+    assert!(!services.contains("su.pacnew"));
+    assert!(services.contains("custom_unknown_service"));
+    assert!(services.contains("—"));
 }
 
 #[test]

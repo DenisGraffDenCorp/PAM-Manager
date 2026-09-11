@@ -20,10 +20,6 @@ impl Color {
         self.paint("31", text.as_ref())
     }
 
-    pub fn cyan(&self, text: impl AsRef<str>) -> String {
-        self.paint("36", text.as_ref())
-    }
-
     pub fn dim(&self, text: impl AsRef<str>) -> String {
         self.paint("2", text.as_ref())
     }
@@ -93,18 +89,20 @@ pub fn table(columns: &[Column], rows: &[Vec<String>], terminal_width: usize) ->
         let Some((index, _)) = widths.iter().enumerate().max_by_key(|(_, width)| **width) else {
             break;
         };
-        if widths[index] <= 4 {
+        if widths[index] <= 1 {
             break;
         }
         widths[index] -= 1;
     }
 
     let mut output = String::new();
+    push_border(&mut output, '┌', '┬', '┐', &widths);
     let headings = visible
         .iter()
         .map(|index| columns[*index].heading.to_owned())
         .collect::<Vec<_>>();
     push_row(&mut output, &headings, &widths);
+    push_border(&mut output, '├', '┼', '┤', &widths);
     for row in rows {
         let selected = visible
             .iter()
@@ -112,6 +110,7 @@ pub fn table(columns: &[Column], rows: &[Vec<String>], terminal_width: usize) ->
             .collect::<Vec<_>>();
         push_row(&mut output, &selected, &widths);
     }
+    push_border(&mut output, '└', '┴', '┘', &widths);
     output.trim_end().to_owned()
 }
 
@@ -135,7 +134,20 @@ fn column_widths(columns: &[Column], rows: &[Vec<String>], visible: &[usize]) ->
 }
 
 fn total_width(widths: &[usize]) -> usize {
-    widths.iter().sum::<usize>() + widths.len().saturating_sub(1) * 2
+    widths.iter().sum::<usize>() + widths.len() * 3 + 1
+}
+
+fn push_border(output: &mut String, left: char, middle: char, right: char, widths: &[usize]) {
+    output.push(left);
+    for (index, width) in widths.iter().enumerate() {
+        output.push_str(&"─".repeat(*width + 2));
+        output.push(if index + 1 == widths.len() {
+            right
+        } else {
+            middle
+        });
+    }
+    output.push('\n');
 }
 
 fn push_row(output: &mut String, cells: &[String], widths: &[usize]) {
@@ -146,11 +158,16 @@ fn push_row(output: &mut String, cells: &[String], widths: &[usize]) {
         .collect::<Vec<_>>();
     let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
     for line_index in 0..height {
+        output.push_str("│ ");
         for (column_index, (lines, width)) in wrapped.iter().zip(widths).enumerate() {
             let line = lines.get(line_index).map(String::as_str).unwrap_or("");
             output.push_str(line);
             if column_index + 1 < cells.len() {
-                output.push_str(&" ".repeat(width.saturating_sub(visible_width(line)) + 2));
+                output.push_str(&" ".repeat(width.saturating_sub(visible_width(line)) + 1));
+                output.push_str("│ ");
+            } else {
+                output.push_str(&" ".repeat(width.saturating_sub(visible_width(line)) + 1));
+                output.push('│');
             }
         }
         output.push('\n');
@@ -234,8 +251,13 @@ mod tests {
         assert!(!rendered.contains('\t'));
         let state_positions = rendered
             .lines()
+            .filter(|line| {
+                line.contains("STATE")
+                    || line.contains("Referenced")
+                    || line.contains("Not referenced")
+            })
             .map(|line| {
-                line.find(if line.starts_with("NAME") {
+                line.find(if line.contains("STATE") {
                     "STATE"
                 } else if line.contains("Not referenced") {
                     "Not referenced"
@@ -257,7 +279,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             14,
         );
-        assert_eq!(rendered.lines().count(), 50);
+        assert_eq!(rendered.matches("pam_").count(), 49);
         assert!(!rendered.contains("DESCRIPTION"));
     }
 
@@ -275,7 +297,12 @@ mod tests {
             80,
         );
         let lines = rendered.lines().collect::<Vec<_>>();
-        let reference_column = lines[0].find("REFERENCED IN").unwrap();
+        let reference_column = lines
+            .iter()
+            .find(|line| line.contains("REFERENCED IN"))
+            .unwrap()
+            .find("REFERENCED IN")
+            .unwrap();
         for value in ["login", "service_two", "service_three", "su"] {
             let line = lines.iter().find(|line| line.contains(value)).unwrap();
             assert_eq!(line.find(value).unwrap(), reference_column);
@@ -288,10 +315,16 @@ mod tests {
         let rendered = table(
             &[Column::required_with_max("REFERENCE", 12)],
             &[vec![value.into()]],
-            12,
+            20,
         );
         assert!(!rendered.contains('…'));
-        assert_eq!(rendered.lines().skip(1).collect::<String>(), value);
+        let reconstructed = rendered
+            .lines()
+            .filter(|line| line.starts_with('│'))
+            .skip(1)
+            .map(|line| line.trim_matches(|character| character == '│' || character == ' '))
+            .collect::<String>();
+        assert_eq!(reconstructed, value);
     }
 
     #[test]
@@ -299,9 +332,9 @@ mod tests {
         let rendered = table(
             &[Column::required_with_max("PURPOSE", 12)],
             &[vec!["regular SDDM login".into()]],
-            12,
+            20,
         );
-        assert!(rendered.lines().any(|line| line == "regular SDDM"));
-        assert!(rendered.lines().any(|line| line == "login"));
+        assert!(rendered.lines().any(|line| line.contains("regular SDDM")));
+        assert!(rendered.lines().any(|line| line.contains("login")));
     }
 }
