@@ -1,0 +1,499 @@
+use super::audit::Audit;
+use super::filesystem::{random_id, Directory};
+use super::{hash, valid_hash, ChangePlan, DesiredPolicy, Service, Snapshot, DESIRED, LIMIT};
+use crate::{events::EventType, state::Error};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransactionState {
+    Planned,
+    BackedUp,
+    Applied,
+    Validated,
+    Committed,
+    RolledBack,
+    Failed,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transaction {
+    pub version: u32,
+    pub id: String,
+    pub service: Service,
+    pub path: String,
+    pub timestamp: u64,
+    pub state: TransactionState,
+    pub before: Option<Snapshot>,
+    pub after_hash: String,
+    pub after_mode: u32,
+    pub policy_source_hash: String,
+    pub self_test_user: String,
+    pub reason: String,
+}
+impl Transaction {
+    fn validate(&self, id: &str) -> Result<(), Error> {
+        if self.version != 1
+            || self.id != id
+            || !valid_id(id)
+            || self.path != self.service.path()
+            || !valid_hash(&self.after_hash)
+            || self.after_hash != hash(DESIRED.as_bytes())
+            || !valid_hash(&self.policy_source_hash)
+            || !crate::usb_auth::valid_user(&self.self_test_user)
+            || self.reason.len() > 512
+        {
+            return Err("invalid transaction manifest".into());
+        }
+        if let Some(b) = &self.before {
+            if !valid_hash(&b.hash) || b.uid != 0 || b.gid != 0 || b.mode & 0o7022 != 0 {
+                return Err("unsafe backup metadata".into());
+            }
+        }
+        if self.after_mode != self.before.as_ref().map(|b| b.mode).unwrap_or(0o644) {
+            return Err("invalid transaction mode".into());
+        }
+        Ok(())
+    }
+    pub fn audit(&self, kind: EventType, reason: &str) -> Audit {
+        Audit {
+            transaction_id: self.id.clone(),
+            service: self.service,
+            event_type: kind,
+            before_hash: self.before.as_ref().map(|b| b.hash.clone()),
+            after_hash: self.after_hash.clone(),
+            reason: reason.into(),
+        }
+    }
+}
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+pub trait Validator {
+    fn prerequisites(&self, user: &str) -> Result<(), Error>;
+    fn authenticate(&self, user: &str) -> Result<(), Error>;
+}
+pub struct PamValidator;
+impl Validator for PamValidator {
+    fn prerequisites(&self, user: &str) -> Result<(), Error> {
+        trusted_executable(Path::new("/usr/bin/pamtester"))?;
+        trusted_executable(Path::new("/usr/local/libexec/pam-manager-usb"))?;
+        let mut found = false;
+        for p in [
+            "/usr/lib/x86_64-linux-gnu/security/pam_exec.so",
+            "/usr/lib/aarch64-linux-gnu/security/pam_exec.so",
+            "/usr/lib/security/pam_exec.so",
+        ] {
+            if Path::new(p).exists() {
+                let d = Directory::open(
+                    Path::new(p).parent().ok_or("module parent missing")?,
+                    false,
+                    0,
+                )?;
+                if d.read("pam_exec.so", false, 4 * 1024 * 1024)?.is_some() {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if !found {
+            return Err("trusted pam_exec.so module not found".into());
+        }
+        let store = crate::usb_auth::system_store()?;
+        let policy = crate::usb_auth::Policy::load(&store)?;
+        if !policy
+            .tokens
+            .iter()
+            .any(|t| t.user == user && t.test_medium && !t.revoked)
+        {
+            return Err("self-test requires enrolled, non-revoked virtual test token".into());
+        }
+        Ok(())
+    }
+    fn authenticate(&self, user: &str) -> Result<(), Error> {
+        if !probe(user)? {
+            return Err("valid virtual token PAM self-test failed".into());
+        }
+        // A fresh valid username with no account/registration supplies an absent factor without mutating the medium.
+        let negative = format!("pm-negative-{}", &random_id()?[..16]);
+        if probe(&negative)? {
+            return Err("absent-factor PAM self-test unexpectedly succeeded".into());
+        }
+        Ok(())
+    }
+}
+fn trusted_executable(path: &Path) -> Result<(), Error> {
+    let d = Directory::open(path.parent().ok_or("executable parent missing")?, false, 0)?;
+    let (s, _) = d
+        .read(
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .ok_or("executable basename missing")?,
+            false,
+            64 * 1024 * 1024,
+        )?
+        .ok_or("trusted executable missing")?;
+    if s.mode & 0o111 == 0 || s.mode & 0o6000 != 0 {
+        return Err("trusted executable mode invalid".into());
+    }
+    Ok(())
+}
+fn probe(user: &str) -> Result<bool, Error> {
+    trusted_executable(Path::new("/usr/bin/pamtester"))?;
+    let mut child = Command::new("/usr/bin/pamtester")
+        .args(["pam-manager-test", user, "authenticate"])
+        .env_clear()
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(s) = child.try_wait()? {
+            return Ok(s.success());
+        }
+        if start.elapsed() > Duration::from_secs(8) {
+            child.kill()?;
+            child.wait()?;
+            return Err("isolated PAM self-test timed out".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Failpoint {
+    #[default]
+    None,
+    PostCheck,
+    AfterBackup,
+    AfterRename,
+}
+impl Failpoint {
+    fn hit(self, point: Self) {
+        #[cfg(feature = "policy-test-hooks")]
+        if self == point {
+            std::process::exit(86)
+        }
+        #[cfg(not(feature = "policy-test-hooks"))]
+        let _ = point;
+    }
+}
+pub struct Engine {
+    pam: PathBuf,
+    backups: PathBuf,
+    uid: u32,
+}
+impl Default for Engine {
+    fn default() -> Self {
+        Self {
+            pam: "/etc/pam.d".into(),
+            backups: "/var/lib/pam-manager/backups".into(),
+            uid: 0,
+        }
+    }
+}
+impl Engine {
+    fn root(&self) -> Result<(), Error> {
+        if rustix::process::geteuid().as_raw() != self.uid {
+            return Err(
+                "policy changes require an already-root process; sudo is never launched".into(),
+            );
+        }
+        Ok(())
+    }
+    pub fn policy(&self, path: &Path) -> Result<(DesiredPolicy, Vec<u8>), Error> {
+        let p = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        let d = Directory::open(p.parent().ok_or("policy parent missing")?, false, self.uid)?;
+        let (_, bytes) = d
+            .read(
+                p.file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or("policy basename missing")?,
+                false,
+                LIMIT,
+            )?
+            .ok_or("policy missing")?;
+        Ok((DesiredPolicy::parse(&bytes)?, bytes))
+    }
+    pub fn plan(&self, p: &DesiredPolicy, bytes: &[u8]) -> Result<ChangePlan, Error> {
+        let d = Directory::open(&self.pam, false, self.uid)?;
+        ChangePlan::build(p, bytes, d.read(p.service.name(), false, LIMIT)?)
+    }
+    fn store(&self, create: bool) -> Result<Directory, Error> {
+        Directory::open(&self.backups, create, self.uid)?.require_private()
+    }
+    fn save(&self, d: &Directory, t: &Transaction) -> Result<(), Error> {
+        d.save_private("manifest.json", &serde_json::to_vec_pretty(t)?)
+    }
+    fn load(&self, id: &str) -> Result<(Directory, Transaction), Error> {
+        if !valid_id(id) {
+            return Err("invalid transaction ID".into());
+        }
+        let d = self.store(false)?.child(id, false)?;
+        let (_, b) = d
+            .read("manifest.json", true, 32768)?
+            .ok_or("manifest missing")?;
+        let t: Transaction = serde_json::from_slice(&b)?;
+        // Test fixtures use the effective user; production manifests are always root.
+        #[cfg(not(test))]
+        t.validate(id)?;
+        #[cfg(test)]
+        {
+            let mut v = t.clone();
+            if let Some(b) = v.before.as_mut() {
+                b.uid = 0;
+                b.gid = 0;
+            }
+            v.validate(id)?;
+        }
+        Ok((d, t))
+    }
+    fn emit(&self, t: &Transaction, kind: EventType, reason: &str) -> Result<(), Error> {
+        #[cfg(not(test))]
+        t.audit(kind, reason).journal()?;
+        #[cfg(test)]
+        let _ = (t, kind, reason);
+        Ok(())
+    }
+    pub fn apply(&self, plan: &ChangePlan) -> Result<Transaction, Error> {
+        self.apply_with_validator(plan, &PamValidator, Failpoint::None)
+    }
+    #[cfg(feature = "policy-test-hooks")]
+    pub fn apply_test(
+        &self,
+        plan: &ChangePlan,
+        failpoint: Failpoint,
+    ) -> Result<Transaction, Error> {
+        self.apply_with_validator(plan, &PamValidator, failpoint)
+    }
+    fn apply_with_validator(
+        &self,
+        plan: &ChangePlan,
+        validator: &dyn Validator,
+        failpoint: Failpoint,
+    ) -> Result<Transaction, Error> {
+        self.root()?;
+        #[cfg(not(feature = "policy-test-hooks"))]
+        if failpoint != Failpoint::None {
+            return Err("test hooks are disabled in this build".into());
+        }
+        validator.prerequisites(&plan.self_test_user)?;
+        let store = self.store(true)?;
+        let _lock = store.lock()?;
+        // Refuse new work while an earlier change has not been resolved.
+        for t in self.transactions()? {
+            if matches!(
+                t.state,
+                TransactionState::Planned
+                    | TransactionState::BackedUp
+                    | TransactionState::Applied
+                    | TransactionState::Validated
+                    | TransactionState::Failed
+            ) {
+                return Err(format!(
+                    "incomplete transaction {}; inspect recovery status first",
+                    t.id
+                )
+                .into());
+            }
+        }
+        let pam = Directory::open(&self.pam, false, self.uid)?;
+        let current = pam.read(plan.service.name(), false, LIMIT)?;
+        if current.as_ref().map(|x| &x.0) != plan.before.as_ref() {
+            return Err("stale plan: destination hash/inode/metadata changed".into());
+        }
+        if !plan.changes {
+            return Err("NO CHANGES; no transaction created".into());
+        }
+        let mut t = Transaction {
+            version: 1,
+            id: random_id()?,
+            service: plan.service,
+            path: plan.path.clone(),
+            timestamp: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+            state: TransactionState::Planned,
+            before: plan.before.clone(),
+            after_hash: plan.after_hash.clone(),
+            after_mode: plan.before.as_ref().map(|b| b.mode).unwrap_or(0o644),
+            policy_source_hash: plan.policy_source_hash.clone(),
+            self_test_user: plan.self_test_user.clone(),
+            reason: "planned".into(),
+        };
+        let d = store.child(&t.id, true)?;
+        self.save(&d, &t)?;
+        self.emit(&t, EventType::PolicyPlanCreated, "planned")?;
+        if let Some((s, b)) = current {
+            d.save_private("original", &b)?;
+            let (_, saved) = d.read("original", true, LIMIT)?.ok_or("backup missing")?;
+            if hash(&saved) != s.hash {
+                return Err("backup hash verification failed".into());
+            }
+        }
+        t.state = TransactionState::BackedUp;
+        self.save(&d, &t)?;
+        failpoint.hit(Failpoint::AfterBackup);
+        let result: Result<(), Error> = (|| {
+            pam.replace(
+                t.service.name(),
+                plan.desired.as_bytes(),
+                t.after_mode,
+                t.before.as_ref(),
+                false,
+            )?;
+            failpoint.hit(Failpoint::AfterRename);
+            t.state = TransactionState::Applied;
+            self.save(&d, &t)?;
+            self.verify_after(&pam, &t)?;
+            validator.prerequisites(&t.self_test_user)?;
+            if failpoint == Failpoint::PostCheck {
+                return Err("controlled post-check failure".into());
+            }
+            validator.authenticate(&t.self_test_user)?;
+            t.state = TransactionState::Validated;
+            self.save(&d, &t)?;
+            self.emit(&t, EventType::PolicyApplied, "validated")?;
+            t.state = TransactionState::Committed;
+            t.reason = "committed".into();
+            self.save(&d, &t)?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let reason = e.to_string();
+            let _ = self.emit(
+                &t,
+                EventType::PolicyApplyFailed,
+                "apply_or_verification_failed",
+            );
+            if let Err(rollback) = self.restore(&pam, &d, &mut t) {
+                t.state = TransactionState::Failed;
+                t.reason = "rollback_failed".into();
+                let _ = self.save(&d, &t);
+                return Err(format!("CRITICAL transaction {}: apply failed ({reason}); rollback failed ({rollback})",t.id).into());
+            }
+            return Err(format!("transaction {} rolled_back: {reason}", t.id).into());
+        }
+        Ok(t)
+    }
+    fn verify_after(&self, pam: &Directory, t: &Transaction) -> Result<Snapshot, Error> {
+        let (s, b) = pam
+            .read(t.service.name(), false, LIMIT)?
+            .ok_or("applied file missing")?;
+        if s.hash != t.after_hash || s.mode != t.after_mode || b != DESIRED.as_bytes() {
+            return Err("post-apply content/metadata/roundtrip mismatch".into());
+        }
+        Ok(s)
+    }
+    fn restore(&self, pam: &Directory, d: &Directory, t: &mut Transaction) -> Result<(), Error> {
+        let current = pam.read(t.service.name(), false, LIMIT)?;
+        match (&t.before, &current) {
+            (Some(before), Some((now, b)))
+                if now.hash == before.hash
+                    && now.uid == before.uid
+                    && now.gid == before.gid
+                    && now.mode == before.mode =>
+            {
+                let _ = b;
+            }
+            (None, None) => {}
+            (_, Some((now, _))) if now.hash == t.after_hash && now.mode == t.after_mode => {
+                if let Some(before) = &t.before {
+                    let (_, bytes) = d
+                        .read("original", true, LIMIT)?
+                        .ok_or("original backup missing")?;
+                    if hash(&bytes) != before.hash {
+                        return Err("backup hash mismatch; refusing restore".into());
+                    }
+                    pam.replace(t.service.name(), &bytes, before.mode, Some(now), false)?;
+                } else {
+                    pam.remove(t.service.name(), now)?;
+                }
+            }
+            _ => return Err("unexpected third-party content/metadata; rollback refused".into()),
+        }
+        let restored = pam.read(t.service.name(), false, LIMIT)?;
+        if restored
+            .as_ref()
+            .map(|(s, _)| (&s.hash, s.uid, s.gid, s.mode))
+            != t.before.as_ref().map(|s| (&s.hash, s.uid, s.gid, s.mode))
+        {
+            return Err("restored hash/metadata mismatch".into());
+        }
+        t.state = TransactionState::RolledBack;
+        t.reason = "restored_and_verified".into();
+        self.save(d, t)?;
+        self.emit(t, EventType::PolicyRolledBack, "restored_and_verified")?;
+        Ok(())
+    }
+    pub fn rollback(&self, id: &str) -> Result<Transaction, Error> {
+        self.root()?;
+        let store = self.store(false)?;
+        let _lock = store.lock()?;
+        let (d, mut t) = self.load(id)?;
+        let pam = Directory::open(&self.pam, false, self.uid)?;
+        self.restore(&pam, &d, &mut t)?;
+        Ok(t)
+    }
+    pub fn transactions(&self) -> Result<Vec<Transaction>, Error> {
+        match self.store(false) {
+            Ok(_) => {}
+            Err(e) if e.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT) => {
+                return Ok(vec![])
+            }
+            Err(e) => return Err(e),
+        }
+        let mut out = vec![];
+        for entry in std::fs::read_dir(&self.backups)? {
+            let name = entry?.file_name();
+            let id = name.to_str().ok_or("non-UTF8 transaction name")?;
+            if valid_id(id) {
+                out.push(self.load(id)?.1)
+            }
+        }
+        out.sort_by_key(|t| (t.timestamp, t.id.clone()));
+        Ok(out)
+    }
+    pub fn recovery_status(&self) -> Result<Vec<(Transaction, String)>, Error> {
+        let pam = Directory::open(&self.pam, false, self.uid)?;
+        let current = pam.read(Service::Test.name(), false, LIMIT)?;
+        let mut out = vec![];
+        for t in self.transactions()? {
+            if !matches!(
+                t.state,
+                TransactionState::Committed | TransactionState::RolledBack
+            ) {
+                let state = if current
+                    .as_ref()
+                    .map(|x| (&x.0.hash, x.0.uid, x.0.gid, x.0.mode))
+                    == t.before.as_ref().map(|s| (&s.hash, s.uid, s.gid, s.mode))
+                {
+                    "before: rollback ID will finalize safe recovery"
+                } else if current
+                    .as_ref()
+                    .is_some_and(|x| x.0.hash == t.after_hash && x.0.mode == t.after_mode)
+                {
+                    "after: rollback ID will restore original backup"
+                } else {
+                    "unexpected: preserve evidence; automatic recovery refused"
+                };
+                out.push((t, state.into()))
+            }
+        }
+        Ok(out)
+    }
+}
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;

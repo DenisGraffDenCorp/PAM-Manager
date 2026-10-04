@@ -1,0 +1,6 @@
+# TEST SERVICE ONLY. Cannot select production services, paths, modules or commands.
+service = "pam-manager-test"
+self_test_user = "pamtest"
+[[auth]]
+type = "usb_auth"
+control = "required"

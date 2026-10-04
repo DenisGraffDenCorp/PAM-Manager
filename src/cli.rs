@@ -1,6 +1,9 @@
 use crate::device_views;
+use crate::event_views::{self, EventOptions};
 use crate::preferences::PreferenceStore;
 use crate::render::{table, Color, Column};
+use crate::runtime_views::{self, RuntimeCommand};
+use crate::usb_views::{self, UsbCommand};
 use pam_manager::analysis::analyze;
 use pam_manager::devices::{collect_devices, refresh_device};
 use pam_manager::locale::{Language, Translator};
@@ -55,6 +58,10 @@ enum Command {
     Devices,
     Device(String),
     Update,
+    Events(EventOptions),
+    Runtime(RuntimeCommand),
+    Usb(UsbCommand),
+    Pam(crate::policy_views::PamCommand),
     Help,
     Version,
 }
@@ -68,7 +75,12 @@ struct Options {
 
 pub fn run(args: Vec<String>) -> Result<(), CliError> {
     let preferences = PreferenceStore::from_environment();
-    let persisted = preferences.load();
+    // Privileged policy operations do not consult HOME/XDG-controlled preferences.
+    let persisted = if args.iter().any(|a| a == "pam") {
+        Language::Russian
+    } else {
+        preferences.load()
+    };
     let language = language_override(&args, persisted)?.unwrap_or(persisted);
     let options = parse_args(args, language)?;
     let translator = Translator::new(options.language);
@@ -84,6 +96,50 @@ pub fn run(args: Vec<String>) -> Result<(), CliError> {
         run_update(translator)?;
         println!("{}", update_success(translator));
         return Ok(());
+    }
+    if let Command::Events(events) = &options.command {
+        if options.root != std::path::Path::new("/") {
+            return Err(CliError::new(
+                language,
+                translator.choose(
+                    "events читает journal текущей системы и не поддерживает --root",
+                    "events reads the running system journal and does not support --root",
+                ),
+            ));
+        }
+        return event_views::run(events, translator, terminal_width())
+            .map_err(|message| CliError::new(language, message));
+    }
+    if let Command::Runtime(command) = &options.command {
+        if options.root != std::path::Path::new("/") {
+            return Err(CliError::new(
+                language,
+                translator.choose(
+                    "Эта команда не поддерживает --root",
+                    "This command does not support --root",
+                ),
+            ));
+        }
+        return runtime_views::run(command, translator).map_err(|e| CliError::new(language, e));
+    }
+    if let Command::Usb(command) = &options.command {
+        if options.root != std::path::Path::new("/") {
+            return Err(CliError::new(
+                language,
+                translator.choose(
+                    "USB auth не поддерживает --root",
+                    "USB auth does not support --root",
+                ),
+            ));
+        }
+        return usb_views::run(command, translator).map_err(|e| CliError::new(language, e));
+    }
+    if let Command::Pam(command) = &options.command {
+        if options.root != std::path::Path::new("/") {
+            return Err(CliError::new(language, "policy does not support --root"));
+        }
+        return crate::policy_views::run(command, translator)
+            .map_err(|e| CliError::new(language, e));
     }
     let root = SystemRoot::new(&options.root);
     let color = Color::new(
@@ -248,8 +304,24 @@ fn parse_args(args: Vec<String>, language: Language) -> Result<Options, CliError
         Some("services" | "configurations") if positional.len() == 1 => Command::Services,
         Some("service") if positional.len() == 2 => Command::Service(positional[1].clone()),
         Some("devices" | "usb") if positional.len() == 1 => Command::Devices,
+        Some("usb") => Command::Usb(
+            usb_views::parse(&positional[1..], Translator::new(language))
+                .map_err(|e| CliError::new(language, e))?,
+        ),
+        Some("pam") => Command::Pam(
+            crate::policy_views::parse(&positional[1..], Translator::new(language))
+                .map_err(|e| CliError::new(language, e))?,
+        ),
         Some("device") if positional.len() == 2 => Command::Device(positional[1].clone()),
         Some("update") if positional.len() == 1 => Command::Update,
+        Some("events") => Command::Events(
+            event_views::parse(&positional[1..], Translator::new(language))
+                .map_err(|message| CliError::new(language, message))?,
+        ),
+        Some("monitor" | "rules" | "notify") => Command::Runtime(
+            runtime_views::parse(&positional, Translator::new(language))
+                .map_err(|e| CliError::new(language, e))?,
+        ),
         Some("help") if positional.len() == 1 => Command::Help,
         Some("version") if positional.len() == 1 => Command::Version,
         Some(value) => {
@@ -1296,7 +1368,7 @@ fn pam_menu(tr: Translator) -> String {
     )
 }
 fn help(tr: Translator) -> String {
-    format!("PAM Manager v0.2 — {}\n\n{}: pam-manager [OPTIONS] [COMMAND]\n\nstatus | users [--all] | access | modules | module NAME\nservices | service NAME | usb | device ID | update\n\n--root PATH  --lang ru|en  --no-color", tr.choose("управление пользователями и аутентификацией через PAM (только чтение)", "Linux user and PAM authentication management (read-only)"), tr.choose("Использование", "Usage"))
+    format!("PAM Manager v0.2 — {}\n\n{}: pam-manager [OPTIONS] [COMMAND]\n\nstatus | users [--all] | access | modules | module NAME\nservices | service NAME | usb | device ID | update\nevents [--user NAME] [--service NAME] [--limit 1..1000]\n       [--since TIME] [--failed | --success] [--json] [--follow]\nrules validate PATH | monitor [--rules PATH] | notify receive\npam plan --policy PATH [--json] | pam apply --policy PATH --expect-hash HASH --expect-plan HASH\npam transactions | pam recovery | pam rollback ID\nusb enroll|verify --path PATH --user NAME | usb list | usb revoke ID\n\n--root PATH  --lang ru|en  --no-color", tr.choose("управление пользователями и аутентификацией через PAM (только чтение)", "Linux user and PAM authentication management (read-only)"), tr.choose("Использование", "Usage"))
 }
 fn pause_view(view: &str, language: Language) -> Result<(), CliError> {
     separate_screen();

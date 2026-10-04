@@ -1,0 +1,2 @@
+# Isolated test service only. Do not include from common-auth or real login stacks.
+auth required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb auth usb

@@ -1,0 +1,1 @@
+{"__REALTIME_TIMESTAMP":"1791113542457081","SYSLOG_IDENTIFIER":"sudo","_COMM":"sudo","_UID":"1000","_SYSTEMD_UNIT":"session-15.scope","MESSAGE":"pam_unix(sudo:session): session opened for user root(uid=0) by pamtest(uid=1000)"}

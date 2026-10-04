@@ -18,6 +18,8 @@ tests и документации.
 | util-linux su/runuser | selection of `su`, `su-l`, `runuser`, `runuser-l` | [su-common.c](https://github.com/util-linux/util-linux/blob/master/login-utils/su-common.c) |
 | util-linux lastlog2 | purpose of `pam_lastlog2.so` | [pam_lastlog2](https://github.com/util-linux/util-linux/tree/master/pam_lastlog2) |
 | systemd | purpose of `pam_systemd.so` | [pam_systemd(8)](https://www.freedesktop.org/software/systemd/man/latest/pam_systemd.html) |
+| systemd journal | structured journal fields, logger UID, realtime timestamps, JSON output and journal access | [journal fields](https://manpages.debian.org/trixie/systemd/systemd.journal-fields.7.en.html), [journalctl(1)](https://man7.org/linux/man-pages/man1/journalctl.1.html) |
+| OpenSSH / Linux-PAM | explicit authentication and session message evidence used by events | [OpenSSH auth.c](https://github.com/openssh/openssh-portable/blob/master/auth.c), [pam_unix_sess.c](https://github.com/linux-pam/linux-pam/blob/master/modules/pam_unix/pam_unix_sess.c) |
 | systemd | purpose of `pam_systemd_home.so` | [pam_systemd_home(8)](https://www.freedesktop.org/software/systemd/man/latest/pam_systemd_home.html) |
 | SDDM | `sddm`, `sddm-autologin`, `sddm-greeter` configurations | [upstream service templates](https://github.com/sddm/sddm/tree/develop/services) |
 | OpenSSH | PAM service name used by sshd when PAM is enabled | [auth-pam.c](https://github.com/openssh/openssh-portable/blob/master/auth-pam.c) |
@@ -76,5 +78,22 @@ runtime. It reports that the file exists and parses its direct contents.
 | hardware-backed challenge-response | FIDO specifications | cryptographic category only; never inferred from Mass Storage class |
 | PUF | NIST research definition | capability must be documented for specific hardware; ordinary NAND/controller is not assumed to be a PUF |
 
-PAM Manager performs no network access at runtime. URLs are static provenance
+Read-only collectors perform no network access. Explicit SSH notification Actions use configured network targets. URLs are static provenance
 references, and UI wording is a concise paraphrase rather than copied text.
+
+
+Live implementation references: [journalctl manual](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
+(`--cursor`, `--after-cursor`, `--lines=+N`); verified additionally against Debian 13
+installed `journalctl --help` and real cursor reads. [TOML crate](https://docs.rs/toml/latest/toml/)
+provides strict typed parsing; [signal-hook](https://docs.rs/signal-hook/latest/signal_hook/)
+provides safe signal flags; [rustix fs](https://docs.rs/rustix/latest/rustix/fs/index.html)
+provides descriptor-relative NOFOLLOW filesystem operations. SSH target options
+were verified with the VM's OpenSSH client and an authenticated loopback receiver.
+
+USB factor references: [Linux-PAM pam_exec](https://github.com/linux-pam/linux-pam/blob/master/modules/pam_exec/pam_exec.8.xml),
+[systemd native journal fields](https://www.freedesktop.org/software/systemd/man/latest/systemd.journal-fields.html),
+[RustCrypto SHA-2](https://docs.rs/sha2/latest/sha2/),
+[subtle constant-time comparison](https://docs.rs/subtle/latest/subtle/trait.ConstantTimeEq.html),
+[getrandom](https://docs.rs/getrandom/latest/getrandom/). Installed pam_exec manual
+and native journal records were checked on Debian VM. USB flash bearer-secret
+authentication does not imply anti-cloning hardware support.

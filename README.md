@@ -78,10 +78,20 @@ pam-manager service login
 pam-manager usb
 pam-manager device usb:2-9.1
 pam-manager update
+pam-manager events
+pam-manager events --user pamtest --service sshd --since '-1h' --limit 50
+pam-manager events --failed --json
 pam-manager --lang en status
 ```
 
 Совместимые aliases: `overview`, `sign-in`, `configurations`, `devices`.
+
+`events` читает существующий systemd journal: PAM authentication/session и SSH
+events, фильтры user/service/result/time, JSON для будущего GUI. Команда не
+вызывает sudo и не меняет права. Ограничения чтения, семантика результатов и
+permissions описаны в [docs/EVENTS.md](docs/EVENTS.md).
+Разработка с Windows и проверки в VirtualBox:
+[docs/WINDOWS-VM.md](docs/WINDOWS-VM.md).
 
 ### Alternative root
 
@@ -214,7 +224,36 @@ ownership через `dpkg-query`.
 
 ## Намеренные ограничения
 
-v0.2 не меняет пароль, username, groups, account state, PAM или security config;
-не создаёт USB token; не поддерживает phone/MTP/ADB, FIDO2, YubiKey, smart card,
-Bluetooth authentication, GUI, daemon, monitoring, telemetry, AD или privileged
-helper. Будущие write operations описаны как roadmap, а не как готовые функции.
+Read-only views не меняют пароль, username, groups, account state или security config;
+отдельные explicit USB и isolated policy commands описаны ниже. Не поддерживаются
+phone/MTP/ADB, FIDO2, YubiKey, smart card,
+Bluetooth authentication, GUI, daemon, telemetry или AD. Изменения реальных login
+services остаются roadmap.
+
+## Live Events, Rules и SSH notifications
+
+`pam-manager events --follow` показывает новые события; `--json` использует JSONL.
+`pam-manager rules validate PATH` проверяет TOML без выполнения Actions.
+`pam-manager monitor [--rules PATH]` применяет правила в foreground, сохраняет cursor
+и отправляет уведомления по SSH. `pam-manager notify receive` принимает JSON в stdin
+и сохраняет его в приватном пользовательском state. В этом режиме приложение
+выполняет явные Actions и пишет собственный state; PAM/sudoers остаются read-only.
+
+Конфигурация, receiver, ключи, доставка и восстановление:
+[docs/LIVE-EVENTS.md](docs/LIVE-EVENTS.md). Пример с условными путями, без ключей:
+[examples/rules.toml](examples/rules.toml).
+
+## USB factor: isolated PAM test
+
+USB token enrollment/verification/list/revoke и отдельный `pam-manager-test` service
+описаны в [docs/USB-AUTH.md](docs/USB-AUTH.md). Реальные sshd/sudo/login paths
+остаются без USB requirement. Токен содержит random bearer secret; serial/UUID
+не являются authentication secret. Physical USB passthrough ещё не проверен.
+
+## PAM policy transactions — TEST SERVICE ONLY
+
+Явные `pam plan/apply/transactions/recovery/rollback` поддерживают только
+`pam-manager-test`. Apply требует root, immutable preview hashes, verified backup,
+atomic replacement и real PAM self-test; failure вызывает rollback. `sshd`, `sudo`,
+`login`, `su`, common-* и display managers запрещены. Формат, команды, recovery и
+ограничения: [docs/PAM-POLICY.md](docs/PAM-POLICY.md).

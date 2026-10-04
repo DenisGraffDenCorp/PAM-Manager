@@ -1,0 +1,4 @@
+{"__REALTIME_TIMESTAMP":"1791113542457081","SYSLOG_IDENTIFIER":"sshd-session","_COMM":"sshd-session","MESSAGE":"Accepted publickey for pamtest from 10.0.2.2 port 52796 ssh2"}
+{"__REALTIME_TIMESTAMP":"1791113542457082","SYSLOG_IDENTIFIER":"sshd-session","MESSAGE":"pam_unix(sshd:session): session opened for user pamtest(uid=1000) by (uid=0)"}
+{"__REALTIME_TIMESTAMP":"1791113542457083","SYSLOG_IDENTIFIER":"sshd-session","MESSAGE":"pam_unix(sshd:session): session closed for user pamtest"}
+{"__REALTIME_TIMESTAMP":"1791113542457084","SYSLOG_IDENTIFIER":"sshd","MESSAGE":"Failed password for invalid user missing from 192.0.2.4 port 4920 ssh2"}

@@ -1,0 +1,19 @@
+[targets.admin-test]
+host = "127.0.0.1"
+port = 22
+user = "pamadmin"
+identity_file = "/home/pamtest/.ssh/pam_admin_ed25519"
+known_hosts_file = "/home/pamtest/.ssh/pam_admin_known_hosts"
+receiver_binary = "/usr/local/bin/pam-manager"
+
+[[rules]]
+id = "notify-usb-success"
+enabled = true
+[rules.match]
+user = "pamtest"
+service = "pam-manager-test"
+event_type = "usb_authentication_success"
+result = "success"
+[[rules.actions]]
+type = "ssh"
+target = "admin-test"

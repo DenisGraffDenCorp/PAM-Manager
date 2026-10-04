@@ -4,17 +4,24 @@
 compile_error!("pam-manager supports Linux only");
 
 pub mod access;
+pub mod actions;
 pub mod analysis;
 pub mod device_model;
 pub mod devices;
+pub mod events;
 pub mod locale;
 pub mod metadata;
 pub mod model;
 pub mod modules;
+pub mod monitor;
+pub mod notification;
 pub mod packages;
 pub mod paths;
+pub mod rules;
 pub mod services;
+pub mod state;
 pub mod update;
+pub mod usb_auth;
 pub mod users;
 
 use std::fmt;
@@ -62,3 +69,5 @@ impl std::error::Error for ReadError {
 }
 
 pub type Result<T> = std::result::Result<T, ReadError>;
+
+pub mod policy;

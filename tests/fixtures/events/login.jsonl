@@ -1,0 +1,1 @@
+{"__REALTIME_TIMESTAMP":"1791113542457081","SYSLOG_IDENTIFIER":"login","MESSAGE":"pam_unix(login:auth): authentication failure; logname= uid=0 euid=0 tty=/dev/tty1 ruser= rhost= user=pamtest"}

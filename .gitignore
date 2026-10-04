@@ -12,3 +12,17 @@
 # OS-generated junk
 .DS_Store
 Thumbs.db
+# Private/runtime integration artifacts belong in the protected test setup, not Git.
+*.pem
+*.key
+token.key*
+*password.txt
+.env
+*.vdi
+*.vmdk
+*.qcow2
+*.sav
+*.tar.gz
+**/notifications.jsonl
+/runtime-evidence/
+/docs/*WORK-REPORT*.md

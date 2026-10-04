@@ -102,10 +102,43 @@ metadata/docs и technical details, а не повторяется в каждо
 
 ## Read-only and future writes
 
+Read-only Events subsystem: `events/source.rs` получает bounded journalctl JSON;
+`events/parser.rs` нормализует записи; `events/model.rs` возвращает typed events;
+`events/filter.rs` фильтрует; `event_views.rs` обслуживает CLI и JSON.
+EventSource отделён от subprocess runner и не зависит от CLI. Подробности,
+permissions и пределы чтения: [docs/EVENTS.md](docs/EVENTS.md).
+
 Collectors выполняют только reads и read-only subprocess queries. Обычный
-процесс не требует root. Единственная app write — language preference;
+процесс не требует root. Collectors не меняют системную security configuration;
 `install.sh` отдельно устанавливает сам binary.
 
 Будущие изменения PAM должны быть выделены из read-only core, иметь минимальный
 privileged surface и обязательный цикл preview → backup → apply → rollback.
-Никакой такой реализации в v0.2 нет.
+Изолированный transaction engine реализован отдельно от read-only collectors; см. PAM-POLICY.md.
+
+## Live Rules pipeline
+
+`events/live.rs` возвращает bounded forward records с cursor и `Option<Event>`.
+`rules.rs` содержит exact matcher и TOML validation, независимо от производителя
+Event. `actions.rs` содержит executor и mockable subprocess boundary; Notification
+allowlist находится в `notification.rs`. `monitor.rs` подтверждает cursor только
+после Actions. `state.rs` открывает каталоги через descriptors с NOFOLLOW, блокирует
+concurrent monitor и атомарно заменяет cursor. CLI presentation находится в
+`event_views.rs`/`runtime_views.rs`. State и receiver JSONL принадлежат текущему user.
+
+`usb_auth/` содержит token/verifier/Policy, Linux/fixture Provider и isolated PAM
+helper. UsbAuthenticationSuccess/Failure создаются после real helper verification,
+поступают через trusted journald origin в существующие Rules/Actions. CLI находится
+в usb_views.rs. PAM integration ограничена отдельным pam-manager-test; real login
+paths остаются неизменными. Подробнее: [USB-AUTH.md](docs/USB-AUTH.md).
+
+## Isolated PAM policy transactions
+
+`policy/` implements a separate privileged domain for the typed pam-manager-test
+service only. DesiredPolicy → immutable ChangePlan → read-only Preview → trusted
+Validation → root-private Backup/Transaction → descriptor-relative Atomic Apply →
+PAM Verification → Commit. Failure → exact Rollback → hash/metadata verification.
+CLI is in policy_views.rs. Linux renameat2 exchange captures the replaced inode;
+exclusive locking and plan fingerprints guard conflicts. Incomplete manifests
+are inspected by recovery and safely finalized by explicit rollback. Detailed
+lifecycle/trust boundaries: [PAM-POLICY.md](docs/PAM-POLICY.md).
