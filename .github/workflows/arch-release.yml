@@ -76,7 +76,12 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/output,dst=/packages,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/scripts/arch/verify-package.sh,dst=/verify-package.sh,readonly" \
             "$ARCH_IMAGE" /usr/bin/bash -euo pipefail -c '
-              pacman -Syu --noconfirm --needed curl ca-certificates pam
+              # The Docker image omits documentation by default. Exercise the
+              # complete package payload, including docs, with pacman -Qkk.
+              sed -i "/^[[:blank:]]*NoExtract[[:blank:]]*=/d" /etc/pacman.conf
+              excluded=$(pacman-conf NoExtract)
+              [[ -z "$excluded" ]]
+              pacman -Syu --noconfirm --needed curl ca-certificates pam diffutils
               if command -v cargo || command -v rustc; then exit 1; fi
               cd /packages/release
               sha256sum --strict --check SHA256SUMS

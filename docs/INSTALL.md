@@ -1,6 +1,6 @@
 # Установка PAM Manager на Arch Linux x86_64
 
-Пакет `pam-manager-0.3.0rc1-1-x86_64.pkg.tar.zst` содержит PAM Manager,
+Пакет `pam-manager-0.3.0rc2-1-x86_64.pkg.tar.zst` содержит PAM Manager,
 USB helper, клиент для изолированной проверки PAM, документацию и примеры.
 Пакет устанавливает команды в `/usr/bin` и helper в `/usr/lib/pam-manager`.
 Rust и Cargo нужны только при сборке из исходников.
@@ -12,11 +12,11 @@ Rust и Cargo нужны только при сборке из исходник�
 attestation потребуется `gh` с авторизацией через `gh auth login`. В каталоге со скачанными файлами проверьте пакет:
 
 ```bash
-pkg=pam-manager-0.3.0rc1-1-x86_64.pkg.tar.zst
+pkg=pam-manager-0.3.0rc2-1-x86_64.pkg.tar.zst
 test "$(sha256sum -- "$pkg" | cut -d ' ' -f 1)" = "$(awk -v file="$pkg" '$2 == file {print $1}' SHA256SUMS)" &&
   gh attestation verify "$pkg" --repo DenisGraffDenCorp/PAM-Manager \
     --signer-workflow DenisGraffDenCorp/PAM-Manager/.github/workflows/arch-release.yml \
-    --source-ref refs/tags/v0.3.0-rc.1 &&
+    --source-ref refs/tags/v0.3.0-rc.2 &&
   sudo pacman -U -- "$pkg"
 ```
 
@@ -27,7 +27,7 @@ Attestation GitHub и проверка подписей pacman выполняю�
 Если вы проверили пакет заранее, для установки достаточно одной команды:
 
 ```bash
-sudo pacman -U ./pam-manager-0.3.0rc1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./pam-manager-0.3.0rc2-1-x86_64.pkg.tar.zst
 ```
 
 ```bash

@@ -602,24 +602,29 @@ fn timer_does_not_undo_committed() {
 #[test]
 fn ssh_stale_inode_and_pending_collision() {
     let f = ssh_fixture();
+    // Keep the original inode alive through rollback. Otherwise the filesystem
+    // can recycle its number when rollback creates a file with the same bytes.
+    let original = std::fs::File::open(f.engine.pam.join("sshd")).unwrap();
     let p = f.engine.plan(&ssh_policy(), b"fixture").unwrap();
     let t = f
         .engine
         .apply_with_validator(&p, &Good, Failpoint::None)
         .unwrap();
-    assert!(f
+    let collision = f
         .engine
         .apply_with_validator(&f.plan(), &Good, Failpoint::None)
-        .is_err());
-    assert!(f
-        .engine
-        .apply_with_validator(&p, &Good, Failpoint::None)
-        .is_err());
+        .unwrap_err();
+    assert!(collision.to_string().contains("incomplete transaction"));
     f.engine.rollback(&t.id).unwrap();
-    assert!(f
+    let restored = f.engine.plan(&ssh_policy(), b"fixture").unwrap();
+    assert_eq!(restored.expected_hash(), p.expected_hash());
+    assert_ne!(restored.before().unwrap().inode, p.before().unwrap().inode);
+    let stale = f
         .engine
         .apply_with_validator(&p, &Good, Failpoint::None)
-        .is_err());
+        .unwrap_err();
+    assert!(stale.to_string().contains("stale plan"));
+    drop(original);
 }
 
 #[test]
