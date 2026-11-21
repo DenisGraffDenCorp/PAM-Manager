@@ -1,5 +1,5 @@
 use super::*;
-use crate::policy::{Auth, Control, Primitive, STACK};
+use crate::policy::{Auth, Control, Primitive, DESIRED, STACK};
 use std::os::unix::fs::{symlink, PermissionsExt};
 struct Fixture {
     base: PathBuf,
@@ -30,6 +30,7 @@ impl Fixture {
     }
     fn policy(&self) -> DesiredPolicy {
         DesiredPolicy {
+            account: vec![],
             service: Service::Test,
             self_test_user: "pamtest".into(),
             auth: vec![Auth {
@@ -491,4 +492,171 @@ fn journal_policy_trust_boundary() {
             .unwrap()
             .is_none()
     );
+}
+fn ssh_policy() -> DesiredPolicy {
+    DesiredPolicy {
+        service: Service::Sshd,
+        self_test_user: "usbssh".into(),
+        auth: vec![],
+        account: vec![crate::policy::AccountGate {
+            kind: crate::policy::GatePrimitive::UsbGate,
+            user: "usbssh".into(),
+        }],
+    }
+}
+fn ssh_fixture() -> Fixture {
+    let f = Fixture::new();
+    std::fs::write(f.engine.pam.join("sshd"),"# Debian fixture\n@include common-auth\naccount required pam_nologin.so\n@include common-account\nsession optional pam_test.so\n").unwrap();
+    std::fs::set_permissions(
+        f.engine.pam.join("sshd"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    f
+}
+#[test]
+fn ssh_typed_policy_and_recovery_targets_rejected() {
+    let p = ssh_policy();
+    assert_eq!(p.service.path(), "/etc/pam.d/sshd");
+    let s = toml::to_string(&p).unwrap();
+    assert!(DesiredPolicy::parse(s.as_bytes()).is_ok());
+    for u in ["pamtest", "root", "*", "other"] {
+        let mut p = ssh_policy();
+        p.account[0].user = u.into();
+        assert!(p.validate().is_err());
+    }
+    let mut p = ssh_policy();
+    p.account.clear();
+    assert!(p.validate().is_err());
+}
+#[test]
+fn ssh_pending_confirm_and_manual_restore() {
+    let f = ssh_fixture();
+    let p = f.engine.plan(&ssh_policy(), b"fixture").unwrap();
+    let before = std::fs::read(f.engine.pam.join("sshd")).unwrap();
+    let t = f
+        .engine
+        .apply_with_validator(&p, &Good, Failpoint::None)
+        .unwrap();
+    assert_eq!(t.state, TransactionState::PendingConfirmation);
+    assert!(t.confirmation_deadline.is_some());
+    assert_eq!(
+        f.engine.confirm(&t.id).unwrap().state,
+        TransactionState::Committed
+    );
+    f.engine.rollback(&t.id).unwrap();
+    assert_eq!(std::fs::read(f.engine.pam.join("sshd")).unwrap(), before);
+}
+#[test]
+fn ssh_timer_expire_restores() {
+    let f = ssh_fixture();
+    let p = f.engine.plan(&ssh_policy(), b"fixture").unwrap();
+    let t = f
+        .engine
+        .apply_with_validator(&p, &Good, Failpoint::None)
+        .unwrap();
+    assert_eq!(
+        f.engine.expire(&t.id).unwrap().state,
+        TransactionState::RolledBack
+    );
+    assert_eq!(
+        hash(&std::fs::read(f.engine.pam.join("sshd")).unwrap()),
+        p.expected_hash()
+    );
+}
+#[test]
+fn expired_recovery_and_confirm_rejection() {
+    let f = ssh_fixture();
+    let p = f.engine.plan(&ssh_policy(), b"fixture").unwrap();
+    let mut t = f
+        .engine
+        .apply_with_validator(&p, &Good, Failpoint::None)
+        .unwrap();
+    t.confirmation_deadline = Some(0);
+    let d = f.engine.store(false).unwrap().child(&t.id, false).unwrap();
+    f.engine.save(&d, &t).unwrap();
+    assert_eq!(
+        f.engine.recover_expired().unwrap()[0].state,
+        TransactionState::RolledBack
+    );
+    assert!(f.engine.confirm(&t.id).is_err());
+}
+#[test]
+fn timer_does_not_undo_committed() {
+    let f = ssh_fixture();
+    let p = f.engine.plan(&ssh_policy(), b"fixture").unwrap();
+    let t = f
+        .engine
+        .apply_with_validator(&p, &Good, Failpoint::None)
+        .unwrap();
+    f.engine.confirm(&t.id).unwrap();
+    assert_eq!(
+        f.engine.expire(&t.id).unwrap().state,
+        TransactionState::Committed
+    );
+    assert_eq!(
+        hash(&std::fs::read(f.engine.pam.join("sshd")).unwrap()),
+        p.after_hash()
+    );
+}
+#[test]
+fn ssh_stale_inode_and_pending_collision() {
+    let f = ssh_fixture();
+    let p = f.engine.plan(&ssh_policy(), b"fixture").unwrap();
+    let t = f
+        .engine
+        .apply_with_validator(&p, &Good, Failpoint::None)
+        .unwrap();
+    assert!(f
+        .engine
+        .apply_with_validator(&f.plan(), &Good, Failpoint::None)
+        .is_err());
+    assert!(f
+        .engine
+        .apply_with_validator(&p, &Good, Failpoint::None)
+        .is_err());
+    f.engine.rollback(&t.id).unwrap();
+    assert!(f
+        .engine
+        .apply_with_validator(&p, &Good, Failpoint::None)
+        .is_err());
+}
+
+#[test]
+fn ssh_rollback_finalizes_unwritten_backup_without_breaking_manifests() {
+    let f = ssh_fixture();
+    let p = f.engine.plan(&ssh_policy(), b"fixture").unwrap();
+    let mut t = f
+        .engine
+        .apply_with_validator(&p, &Good, Failpoint::None)
+        .unwrap();
+    f.engine.rollback(&t.id).unwrap();
+
+    // Interrupted during the first durable manifest write. The original file
+    // still matches before, so rollback needs no backup bytes to finalize it.
+    t.state = TransactionState::Planned;
+    t.confirmation_deadline = None;
+    let backups = f.engine.store(false).unwrap();
+    let dir = backups.child(&t.id, false).unwrap();
+    f.engine.save(&dir, &t).unwrap();
+    std::fs::remove_file(f.engine.backups.join(&t.id).join("original")).unwrap();
+    assert_eq!(
+        f.engine.rollback(&t.id).unwrap().state,
+        TransactionState::RolledBack
+    );
+    assert_eq!(
+        f.engine.transactions().unwrap()[0].state,
+        TransactionState::RolledBack
+    );
+}
+
+#[test]
+fn package_layout_and_old_managed_stack_are_compatible() {
+    let f = Fixture::new();
+    assert!(f.policy().render().contains(crate::paths::USB_HELPER_PATH));
+    let old = "# PAM Manager: TEST SERVICE ONLY; managed USB authentication\nauth required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb auth usb\n";
+    std::fs::write(f.path(), old).unwrap();
+    let plan = f.plan();
+    assert!(known_rendered_hash(plan.expected_hash()));
+    assert_eq!(plan.changes(), cfg!(feature = "arch-package"));
 }

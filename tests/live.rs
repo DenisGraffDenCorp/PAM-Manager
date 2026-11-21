@@ -403,7 +403,7 @@ fn ssh_argv_fixed_receiver_and_payload_stdin() {
     assert_eq!(calls[0].0, "ssh");
     assert_eq!(
         calls[0].1.last().unwrap(),
-        "/usr/local/bin/pam-manager notify receive"
+        &std::ffi::OsString::from(format!("{} notify receive", pam_manager::paths::CLI_PATH))
     );
     assert!(!calls[0]
         .1

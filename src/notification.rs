@@ -78,6 +78,16 @@ pub fn receive(reader: impl Read, state: &State) -> Result<(), Error> {
     let value = Notification::decode(&bytes)?;
     state.append_notification(&value.encode()?)
 }
+/// Return up to 20 complete, validated records, newest first.
+pub fn recent(state: &State) -> Result<Vec<Notification>, Error> {
+    let bytes = state.notification_tail(192 * 1024)?;
+    Ok(bytes
+        .split_inclusive(|b| *b == b'\n')
+        .rev()
+        .filter_map(|line| Notification::decode(line.strip_suffix(b"\n")?).ok())
+        .take(20)
+        .collect())
+}
 pub fn source_machine() -> Option<String> {
     let mut bytes = Vec::new();
     std::fs::File::open("/etc/hostname")

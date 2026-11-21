@@ -1,0 +1,63 @@
+# Stage the local, checksummed source archive with scripts/arch/build.sh.
+pkgname=pam-manager
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc='Linux PAM analysis, authentication events and policy tools'
+arch=('x86_64')
+url='https://github.com/DenisGraffDenCorp/PAM-Manager'
+license=('MIT')
+depends=('glibc' 'pam' 'pacman' 'curl' 'ca-certificates')
+makedepends=('rust' 'rust-musl' 'musl')
+optdepends=(
+  'systemd: journal events and live monitor'
+  'openssh: send SSH notifications'
+  'util-linux: resolve block-device identifiers'
+)
+options=('!debug' '!strip' '!lto')
+source=('pam-manager-source.tar.gz')
+sha256sums=('@SOURCE_SHA256@')
+
+prepare() {
+  cd "$srcdir/pam-manager"
+  cargo fetch --locked --target x86_64-unknown-linux-musl
+}
+
+build() {
+  cd "$srcdir/pam-manager"
+  local features=()
+  # For the rollout test, the 0.2.0 baseline predates Arch-specific paths.
+  if grep -q '^arch-package = ' Cargo.toml; then
+    features=(--features arch-package)
+  fi
+  # Keep the helper's startup independent of loader environment variables.
+  RUSTFLAGS='-C target-feature=+crt-static' CARGO_PROFILE_RELEASE_STRIP=symbols \
+    cargo build --frozen --release --target x86_64-unknown-linux-musl "${features[@]}"
+  cc $CPPFLAGS $CFLAGS $LDFLAGS pam-probe.c -lpam -o pam-manager-pam-probe
+}
+
+check() {
+  cd "$srcdir/pam-manager"
+  local binary=target/x86_64-unknown-linux-musl/release/pam-manager
+  local programs dynamic
+  programs=$(readelf -lW "$binary")
+  dynamic=$(readelf -dW "$binary")
+  if [[ $programs == *INTERP* || $dynamic == *NEEDED* ]]; then
+    printf '%s\n' 'PAM Manager and its USB helper must be statically linked' >&2
+    return 1
+  fi
+  "$binary" --version
+}
+
+package() {
+  cd "$srcdir/pam-manager"
+  local binary=target/x86_64-unknown-linux-musl/release/pam-manager
+  install -Dm755 "$binary" "$pkgdir/usr/bin/pam-manager"
+  install -Dm755 "$binary" "$pkgdir/usr/lib/pam-manager/pam-manager-usb"
+  install -Dm755 pam-manager-pam-probe "$pkgdir/usr/lib/pam-manager/pam-manager-pam-probe"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/pam-manager/LICENSE"
+  install -Dm644 /usr/share/licenses/musl/COPYRIGHT "$pkgdir/usr/share/licenses/pam-manager/musl-COPYRIGHT"
+  install -d "$pkgdir/usr/share/doc/pam-manager/examples"
+  install -m644 README.md ARCHITECTURE.md "$pkgdir/usr/share/doc/pam-manager/"
+  install -m644 docs/*.md "$pkgdir/usr/share/doc/pam-manager/"
+  install -m644 examples/*.toml examples/*.pam "$pkgdir/usr/share/doc/pam-manager/examples/"
+}

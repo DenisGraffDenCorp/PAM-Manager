@@ -17,7 +17,8 @@ pub fn parse_entry(bytes: &[u8]) -> Result<Option<Event>, MalformedEntry> {
     let object = value.as_object().ok_or(MalformedEntry)?;
     let field = |key: &str| object.get(key).and_then(Value::as_str);
     if field("SYSLOG_IDENTIFIER") == Some("pam-manager-usb") {
-        if field("_UID") != Some("0") || field("_EXE") != Some("/usr/local/libexec/pam-manager-usb")
+        if field("_UID") != Some("0")
+            || !field("_EXE").is_some_and(crate::paths::is_managed_usb_helper)
         {
             return Ok(None);
         }
@@ -30,7 +31,7 @@ pub fn parse_entry(bytes: &[u8]) -> Result<Option<Event>, MalformedEntry> {
         return Ok(audit.event(timestamp));
     }
     if field("SYSLOG_IDENTIFIER") == Some("pam-manager-policy") {
-        if field("_UID") != Some("0") || field("_EXE") != Some("/usr/local/bin/pam-manager") {
+        if field("_UID") != Some("0") || !field("_EXE").is_some_and(crate::paths::is_managed_cli) {
             return Ok(None);
         }
         let audit: crate::policy::audit::Audit =

@@ -38,13 +38,11 @@ impl ProcessRunner for SystemRunner {
         bounded_process(program, args, input, timeout)
     }
 }
-fn bounded_read(reader: impl Read) -> Result<Vec<u8>, Error> {
+fn bounded_read(reader: impl Read, limit: usize) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
-    reader
-        .take((OUTPUT_LIMIT + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > OUTPUT_LIMIT {
-        return Err("process output exceeds 16 KiB".into());
+    reader.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(format!("process output exceeds {limit} bytes").into());
     }
     Ok(bytes)
 }
@@ -54,7 +52,37 @@ pub fn bounded_process(
     input: &[u8],
     timeout: Duration,
 ) -> Result<ProcessOutput, Error> {
-    let mut child = Command::new(program)
+    bounded_process_environment(program, args, input, timeout, false, OUTPUT_LIMIT)
+}
+pub(crate) fn privileged_process(
+    program: &str,
+    args: &[OsString],
+    timeout: Duration,
+) -> Result<ProcessOutput, Error> {
+    privileged_process_limit(program, args, timeout, OUTPUT_LIMIT)
+}
+
+pub(crate) fn privileged_process_limit(
+    program: &str,
+    args: &[OsString],
+    timeout: Duration,
+    limit: usize,
+) -> Result<ProcessOutput, Error> {
+    bounded_process_environment(program, args, b"", timeout, true, limit)
+}
+fn bounded_process_environment(
+    program: &str,
+    args: &[OsString],
+    input: &[u8],
+    timeout: Duration,
+    clear: bool,
+    output_limit: usize,
+) -> Result<ProcessOutput, Error> {
+    let mut command = Command::new(program);
+    if clear {
+        command.env_clear();
+    }
+    let mut child = command
         .args(args)
         .env("LC_ALL", "C")
         .process_group(0)
@@ -79,10 +107,10 @@ pub fn bounded_process(
         ));
     });
     let out = thread::spawn(move || {
-        let _ = out_tx.send((1, bounded_read(stdout)));
+        let _ = out_tx.send((1, bounded_read(stdout, output_limit)));
     });
     let err = thread::spawn(move || {
-        let _ = err_tx.send((2, bounded_read(stderr)));
+        let _ = err_tx.send((2, bounded_read(stderr, OUTPUT_LIMIT)));
     });
     let deadline = Instant::now() + timeout;
     let mut outputs: [Option<Vec<u8>>; 3] = [None, None, None];

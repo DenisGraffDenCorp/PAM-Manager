@@ -273,6 +273,12 @@ fn journal_usb_requires_trusted_uid_executable_and_valid_audit() {
             .unwrap()
             .is_some()
     );
+    value["_EXE"] = pam_manager::paths::PACKAGED_USB_HELPER.into();
+    assert!(
+        pam_manager::events::parser::parse_entry(&serde_json::to_vec(&value).unwrap())
+            .unwrap()
+            .is_some()
+    );
     value["_UID"] = "1000".into();
     assert!(
         pam_manager::events::parser::parse_entry(&serde_json::to_vec(&value).unwrap())

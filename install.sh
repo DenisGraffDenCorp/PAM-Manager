@@ -206,6 +206,16 @@ offer_path_update() {
 
 install_pam_manager() {
     local repository installed_binary
+    if [[ "$EUID" -eq 0 ]]; then
+        say "Установка из исходников предназначена для обычного пользователя." \
+            "Source installs must run as an ordinary user."
+        return 1
+    fi
+    if [[ -x /usr/bin/pacman ]] && /usr/bin/pacman -Qq pam-manager >/dev/null 2>&1; then
+        say "Установлен пакет pacman. Для обновления скачайте новый пакет из GitHub Releases." \
+            "A pacman package is installed. Download the new package from GitHub Releases to update."
+        return 1
+    fi
     install_dependencies || return 1
     if local_source_available; then
         say "Установка из текущего source checkout..." \
@@ -230,7 +240,7 @@ install_pam_manager() {
     printf '\n'
     "$installed_binary" --version || return 1
     printf '\n'
-    say "PAM Manager v0.2.0 установлен." "PAM Manager v0.2.0 installed."
+    say "PAM Manager установлен." "PAM Manager installed."
     say "Запуск:" "Run:"
     printf '  pam-manager\n'
     offer_path_update
@@ -246,9 +256,11 @@ check_environment() {
     done
 }
 
-self_test() {
+self_test() (
+    set -e
     local temporary current_path current_script_dir
     temporary="$(mktemp -d)"
+    trap 'rm -r -- "$temporary"' EXIT
     printf 'ID=arch\n' > "$temporary/arch"
     printf 'ID=kali\nID_LIKE=debian\n' > "$temporary/kali"
     printf 'ID=debian\n' > "$temporary/debian"
@@ -272,14 +284,15 @@ self_test() {
     [[ "$(missing_commands)" == *"cargo"* ]]
     PATH="$current_path"
     SCRIPT_DIR="$current_script_dir"
-    command -v cargo >/dev/null 2>&1 && [[ "$(missing_commands)" != *"cargo"* ]]
-    rm -r -- "$temporary"
+    if command -v cargo >/dev/null 2>&1; then
+        [[ "$(missing_commands)" != *"cargo"* ]]
+    fi
     printf '%s\n' "install.sh self-test: ok"
-}
+)
 
 if [[ "$SELF_TEST" -eq 1 ]]; then
     self_test
-    exit 0
+    exit $?
 fi
 
 if [[ ! -t 0 ]]; then

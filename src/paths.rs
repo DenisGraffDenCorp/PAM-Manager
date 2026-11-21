@@ -1,5 +1,30 @@
 use std::path::{Path, PathBuf};
 
+pub const LEGACY_CLI: &str = "/usr/local/bin/pam-manager";
+pub const PACKAGED_CLI: &str = "/usr/bin/pam-manager";
+pub const LEGACY_USB_HELPER: &str = "/usr/local/libexec/pam-manager-usb";
+pub const PACKAGED_USB_HELPER: &str = "/usr/lib/pam-manager/pam-manager-usb";
+pub const PACKAGED_PAM_PROBE: &str = "/usr/lib/pam-manager/pam-manager-pam-probe";
+
+pub const CLI_PATH: &str = if cfg!(feature = "arch-package") {
+    PACKAGED_CLI
+} else {
+    LEGACY_CLI
+};
+pub const USB_HELPER_PATH: &str = if cfg!(feature = "arch-package") {
+    PACKAGED_USB_HELPER
+} else {
+    LEGACY_USB_HELPER
+};
+
+pub fn is_managed_cli(path: &str) -> bool {
+    matches!(path, LEGACY_CLI | PACKAGED_CLI)
+}
+
+pub fn is_managed_usb_helper(path: &str) -> bool {
+    matches!(path, LEGACY_USB_HELPER | PACKAGED_USB_HELPER)
+}
+
 #[derive(Clone, Debug)]
 pub struct SystemRoot {
     root: PathBuf,

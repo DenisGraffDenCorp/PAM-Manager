@@ -11,12 +11,18 @@ pub enum PamCommand {
     Transactions,
     Recovery,
     Rollback(String),
+    Confirm(String),
+    Expire(String),
+    RecoverExpired,
 }
 pub fn parse(args: &[String], tr: Translator) -> Result<PamCommand, String> {
     let err = || {
         tr.choose("Ожидается pam plan|apply --policy PATH [--json] [--expect-hash HASH --expect-plan HASH]; transactions; recovery; rollback ID","Expected pam plan|apply --policy PATH [--json] [--expect-hash HASH --expect-plan HASH]; transactions; recovery; rollback ID").to_string()
     };
     match args.first().map(String::as_str) {
+        Some("confirm") if args.len() == 2 => Ok(PamCommand::Confirm(args[1].clone())),
+        Some("expire") if args.len() == 2 => Ok(PamCommand::Expire(args[1].clone())),
+        Some("recover-expired") if args.len() == 1 => Ok(PamCommand::RecoverExpired),
         Some("transactions") if args.len() == 1 => Ok(PamCommand::Transactions),
         Some("recovery") if args.len() == 1 => Ok(PamCommand::Recovery),
         Some("rollback") if args.len() == 2 => Ok(PamCommand::Rollback(args[1].clone())),
@@ -52,6 +58,7 @@ pub fn parse(args: &[String], tr: Translator) -> Result<PamCommand, String> {
                         }
                         i += 1;
                         fp = match args.get(i).map(String::as_str) {
+                            Some("short-confirmation") => Failpoint::ShortConfirmation,
                             Some("post-check") => Failpoint::PostCheck,
                             Some("after-backup") => Failpoint::AfterBackup,
                             Some("after-rename") => Failpoint::AfterRename,
@@ -89,7 +96,11 @@ pub fn parse(args: &[String], tr: Translator) -> Result<PamCommand, String> {
         _ => Err(err()),
     }
 }
-fn preview(plan: &ChangePlan, json: bool, tr: Translator) -> Result<(), pam_manager::state::Error> {
+pub(crate) fn preview(
+    plan: &ChangePlan,
+    json: bool,
+    tr: Translator,
+) -> Result<(), pam_manager::state::Error> {
     if json {
         let mut view = serde_json::to_value(plan)?;
         view["plan_hash"] = plan.fingerprint()?.into();
@@ -108,9 +119,9 @@ fn preview(plan: &ChangePlan, json: bool, tr: Translator) -> Result<(), pam_mana
         println!(
             "{}:\n{}\n{}:\n{}",
             tr.choose("Текущее", "Current"),
-            plan.current().unwrap_or("<absent>"),
+            display_config(plan.current().unwrap_or("<absent>")),
             tr.choose("Желаемое", "Desired"),
-            plan.desired()
+            display_config(plan.desired())
         );
         for (lines, prefix) in [
             (plan.removed(), "-"),
@@ -118,7 +129,7 @@ fn preview(plan: &ChangePlan, json: bool, tr: Translator) -> Result<(), pam_mana
             (plan.preserved(), "="),
         ] {
             for line in lines {
-                println!("{prefix} {line}");
+                println!("{prefix} {}", display_config(line));
             }
         }
         if !plan.changes() {
@@ -126,6 +137,16 @@ fn preview(plan: &ChangePlan, json: bool, tr: Translator) -> Result<(), pam_mana
         }
     }
     Ok(())
+}
+fn display_config(text: &str) -> String {
+    text.split('\n')
+        .map(|line| {
+            crate::operations_menu::terminal_text(
+                &line.trim_end_matches('\r').replace('\t', "    "),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 pub fn run(c: &PamCommand, tr: Translator) -> Result<(), String> {
     let action = || -> Result<(), pam_manager::state::Error> {
@@ -162,6 +183,16 @@ pub fn run(c: &PamCommand, tr: Translator) -> Result<(), String> {
                 };
                 println!("{}", serde_json::to_string_pretty(&transaction)?);
             }
+            PamCommand::Confirm(id) => {
+                println!("{}", serde_json::to_string_pretty(&engine.confirm(id)?)?)
+            }
+            PamCommand::Expire(id) => {
+                println!("{}", serde_json::to_string_pretty(&engine.expire(id)?)?)
+            }
+            PamCommand::RecoverExpired => println!(
+                "{}",
+                serde_json::to_string_pretty(&engine.recover_expired()?)?
+            ),
             PamCommand::Transactions => {
                 println!("{}", serde_json::to_string_pretty(&engine.transactions()?)?)
             }

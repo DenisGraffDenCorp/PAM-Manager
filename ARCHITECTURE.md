@@ -142,3 +142,17 @@ CLI is in policy_views.rs. Linux renameat2 exchange captures the replaced inode;
 exclusive locking and plan fingerprints guard conflicts. Incomplete manifests
 are inspected by recovery and safely finalized by explicit rollback. Detailed
 lifecycle/trust boundaries: [PAM-POLICY.md](docs/PAM-POLICY.md).
+
+
+## Console and distribution
+
+The existing numbered menu delegates to the same event, rule, USB and policy
+components as the direct commands. Read-only views are separate from actions.
+The policy menu renders an immutable plan and passes its hashes to the
+transaction engine after explicit confirmation. The notification inbox reads a
+bounded suffix of the private log.
+
+Arch packages use /usr/bin and /usr/lib/pam-manager for packaged
+executables. Package installation is independent from provisioning or
+activating PAM. Legacy Debian VM paths remain available for recovery. Update
+discovery is read-only and reports a release and the installation source.

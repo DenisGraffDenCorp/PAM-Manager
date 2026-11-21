@@ -1,7 +1,9 @@
 use super::audit::Audit;
 use super::filesystem::{random_id, Directory};
-use super::{hash, valid_hash, ChangePlan, DesiredPolicy, Service, Snapshot, DESIRED, LIMIT};
-use crate::{events::EventType, state::Error};
+use super::{
+    hash, known_rendered_hash, valid_hash, ChangePlan, DesiredPolicy, Service, Snapshot, LIMIT,
+};
+use crate::{events::EventType, paths, state::Error};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -17,6 +19,7 @@ pub enum TransactionState {
     Applied,
     Validated,
     Committed,
+    PendingConfirmation,
     RolledBack,
     Failed,
 }
@@ -35,6 +38,8 @@ pub struct Transaction {
     pub policy_source_hash: String,
     pub self_test_user: String,
     pub reason: String,
+    #[serde(default)]
+    pub confirmation_deadline: Option<u64>,
 }
 impl Transaction {
     fn validate(&self, id: &str) -> Result<(), Error> {
@@ -43,7 +48,11 @@ impl Transaction {
             || !valid_id(id)
             || self.path != self.service.path()
             || !valid_hash(&self.after_hash)
-            || self.after_hash != hash(DESIRED.as_bytes())
+            || (self.service == Service::Test && !known_rendered_hash(&self.after_hash))
+            || (self.service == Service::Sshd
+                && (self.before.is_none() || self.self_test_user != "usbssh"))
+            || (self.state == TransactionState::PendingConfirmation
+                && (self.service != Service::Sshd || self.confirmation_deadline.is_none()))
             || !valid_hash(&self.policy_source_hash)
             || !crate::usb_auth::valid_user(&self.self_test_user)
             || self.reason.len() > 512
@@ -84,29 +93,9 @@ pub trait Validator {
 pub struct PamValidator;
 impl Validator for PamValidator {
     fn prerequisites(&self, user: &str) -> Result<(), Error> {
-        trusted_executable(Path::new("/usr/bin/pamtester"))?;
-        trusted_executable(Path::new("/usr/local/libexec/pam-manager-usb"))?;
-        let mut found = false;
-        for p in [
-            "/usr/lib/x86_64-linux-gnu/security/pam_exec.so",
-            "/usr/lib/aarch64-linux-gnu/security/pam_exec.so",
-            "/usr/lib/security/pam_exec.so",
-        ] {
-            if Path::new(p).exists() {
-                let d = Directory::open(
-                    Path::new(p).parent().ok_or("module parent missing")?,
-                    false,
-                    0,
-                )?;
-                if d.read("pam_exec.so", false, 4 * 1024 * 1024)?.is_some() {
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if !found {
-            return Err("trusted pam_exec.so module not found".into());
-        }
+        trusted_executable(Path::new(probe_executable()))?;
+        trusted_executable(Path::new(paths::USB_HELPER_PATH))?;
+        verify_pam_exec_module()?;
         let store = crate::usb_auth::system_store()?;
         let policy = crate::usb_auth::Policy::load(&store)?;
         if !policy
@@ -130,7 +119,31 @@ impl Validator for PamValidator {
         Ok(())
     }
 }
-fn trusted_executable(path: &Path) -> Result<(), Error> {
+pub(crate) fn verify_pam_exec_module() -> Result<(), Error> {
+    let mut found = false;
+    for p in [
+        "/usr/lib/x86_64-linux-gnu/security/pam_exec.so",
+        "/usr/lib/aarch64-linux-gnu/security/pam_exec.so",
+        "/usr/lib/security/pam_exec.so",
+    ] {
+        if Path::new(p).exists() {
+            let d = Directory::open(
+                Path::new(p).parent().ok_or("module parent missing")?,
+                false,
+                0,
+            )?;
+            if d.read("pam_exec.so", false, 4 * 1024 * 1024)?.is_some() {
+                found = true;
+                break;
+            }
+        }
+    }
+    if !found {
+        return Err("trusted pam_exec.so module not found".into());
+    }
+    Ok(())
+}
+pub(crate) fn trusted_executable(path: &Path) -> Result<(), Error> {
     let d = Directory::open(path.parent().ok_or("executable parent missing")?, false, 0)?;
     let (s, _) = d
         .read(
@@ -146,10 +159,23 @@ fn trusted_executable(path: &Path) -> Result<(), Error> {
     }
     Ok(())
 }
+fn probe_executable() -> &'static str {
+    if cfg!(feature = "arch-package") {
+        paths::PACKAGED_PAM_PROBE
+    } else {
+        "/usr/bin/pamtester"
+    }
+}
 fn probe(user: &str) -> Result<bool, Error> {
-    trusted_executable(Path::new("/usr/bin/pamtester"))?;
-    let mut child = Command::new("/usr/bin/pamtester")
-        .args(["pam-manager-test", user, "authenticate"])
+    let executable = probe_executable();
+    trusted_executable(Path::new(executable))?;
+    let mut command = Command::new(executable);
+    if cfg!(feature = "arch-package") {
+        command.arg(user);
+    } else {
+        command.args(["pam-manager-test", user, "authenticate"]);
+    }
+    let mut child = command
         .env_clear()
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
@@ -159,7 +185,11 @@ fn probe(user: &str) -> Result<bool, Error> {
     let start = std::time::Instant::now();
     loop {
         if let Some(s) = child.try_wait()? {
-            return Ok(s.success());
+            return match s.code() {
+                Some(0) => Ok(true),
+                Some(1) => Ok(false),
+                _ => Err("isolated PAM self-test could not complete".into()),
+            };
         }
         if start.elapsed() > Duration::from_secs(8) {
             child.kill()?;
@@ -176,6 +206,7 @@ pub enum Failpoint {
     PostCheck,
     AfterBackup,
     AfterRename,
+    ShortConfirmation,
 }
 impl Failpoint {
     fn hit(self, point: Self) {
@@ -261,6 +292,25 @@ impl Engine {
         }
         Ok((d, t))
     }
+    fn verified_backup(
+        d: &Directory,
+        t: &Transaction,
+        before: &Snapshot,
+    ) -> Result<Vec<u8>, Error> {
+        let (_, original) = d
+            .read("original", true, LIMIT)?
+            .ok_or("original backup missing")?;
+        if hash(&original) != before.hash {
+            return Err("backup hash mismatch; refusing restore".into());
+        }
+        if t.service == Service::Sshd {
+            let rendered = super::ssh_block::render(std::str::from_utf8(&original)?)?;
+            if hash(rendered.as_bytes()) != t.after_hash {
+                return Err("SSH manifest does not preserve the original stack".into());
+            }
+        }
+        Ok(original)
+    }
     fn emit(&self, t: &Transaction, kind: EventType, reason: &str) -> Result<(), Error> {
         #[cfg(not(test))]
         t.audit(kind, reason).journal()?;
@@ -269,7 +319,11 @@ impl Engine {
         Ok(())
     }
     pub fn apply(&self, plan: &ChangePlan) -> Result<Transaction, Error> {
-        self.apply_with_validator(plan, &PamValidator, Failpoint::None)
+        if plan.service == Service::Sshd {
+            self.apply_with_validator(plan, &super::ssh_guard::SshValidator, Failpoint::None)
+        } else {
+            self.apply_with_validator(plan, &PamValidator, Failpoint::None)
+        }
     }
     #[cfg(feature = "policy-test-hooks")]
     pub fn apply_test(
@@ -277,7 +331,11 @@ impl Engine {
         plan: &ChangePlan,
         failpoint: Failpoint,
     ) -> Result<Transaction, Error> {
-        self.apply_with_validator(plan, &PamValidator, failpoint)
+        if plan.service == Service::Sshd {
+            self.apply_with_validator(plan, &super::ssh_guard::SshValidator, failpoint)
+        } else {
+            self.apply_with_validator(plan, &PamValidator, failpoint)
+        }
     }
     fn apply_with_validator(
         &self,
@@ -302,6 +360,7 @@ impl Engine {
                     | TransactionState::Applied
                     | TransactionState::Validated
                     | TransactionState::Failed
+                    | TransactionState::PendingConfirmation
             ) {
                 return Err(format!(
                     "incomplete transaction {}; inspect recovery status first",
@@ -331,6 +390,7 @@ impl Engine {
             policy_source_hash: plan.policy_source_hash.clone(),
             self_test_user: plan.self_test_user.clone(),
             reason: "planned".into(),
+            confirmation_deadline: None,
         };
         let d = store.child(&t.id, true)?;
         self.save(&d, &t)?;
@@ -344,6 +404,17 @@ impl Engine {
         }
         t.state = TransactionState::BackedUp;
         self.save(&d, &t)?;
+        if t.service == Service::Sshd {
+            let seconds = if failpoint == Failpoint::ShortConfirmation {
+                8
+            } else {
+                120
+            };
+            t.confirmation_deadline =
+                Some(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + seconds);
+            self.save(&d, &t)?;
+            super::ssh_guard::arm(&t.id, seconds)?;
+        }
         failpoint.hit(Failpoint::AfterBackup);
         let result: Result<(), Error> = (|| {
             pam.replace(
@@ -364,9 +435,14 @@ impl Engine {
             validator.authenticate(&t.self_test_user)?;
             t.state = TransactionState::Validated;
             self.save(&d, &t)?;
-            self.emit(&t, EventType::PolicyApplied, "validated")?;
-            t.state = TransactionState::Committed;
-            t.reason = "committed".into();
+            if t.service == Service::Sshd {
+                t.state = TransactionState::PendingConfirmation;
+                t.reason = "pending_confirmation".into();
+            } else {
+                self.emit(&t, EventType::PolicyApplied, "validated")?;
+                t.state = TransactionState::Committed;
+                t.reason = "committed".into();
+            }
             self.save(&d, &t)?;
             Ok(())
         })();
@@ -391,8 +467,11 @@ impl Engine {
         let (s, b) = pam
             .read(t.service.name(), false, LIMIT)?
             .ok_or("applied file missing")?;
-        if s.hash != t.after_hash || s.mode != t.after_mode || b != DESIRED.as_bytes() {
+        if s.hash != t.after_hash || s.mode != t.after_mode {
             return Err("post-apply content/metadata/roundtrip mismatch".into());
+        }
+        if t.service == Service::Sshd {
+            super::ssh_block::validate_candidate(&b)?;
         }
         Ok(s)
     }
@@ -410,12 +489,7 @@ impl Engine {
             (None, None) => {}
             (_, Some((now, _))) if now.hash == t.after_hash && now.mode == t.after_mode => {
                 if let Some(before) = &t.before {
-                    let (_, bytes) = d
-                        .read("original", true, LIMIT)?
-                        .ok_or("original backup missing")?;
-                    if hash(&bytes) != before.hash {
-                        return Err("backup hash mismatch; refusing restore".into());
-                    }
+                    let bytes = Self::verified_backup(d, t, before)?;
                     pam.replace(t.service.name(), &bytes, before.mode, Some(now), false)?;
                 } else {
                     pam.remove(t.service.name(), now)?;
@@ -435,6 +509,9 @@ impl Engine {
         t.reason = "restored_and_verified".into();
         self.save(d, t)?;
         self.emit(t, EventType::PolicyRolledBack, "restored_and_verified")?;
+        if t.service == Service::Sshd {
+            super::ssh_guard::disarm(&t.id)?;
+        }
         Ok(())
     }
     pub fn rollback(&self, id: &str) -> Result<Transaction, Error> {
@@ -465,11 +542,94 @@ impl Engine {
         out.sort_by_key(|t| (t.timestamp, t.id.clone()));
         Ok(out)
     }
-    pub fn recovery_status(&self) -> Result<Vec<(Transaction, String)>, Error> {
+    pub fn confirm(&self, id: &str) -> Result<Transaction, Error> {
+        self.root()?;
+        let store = self.store(false)?;
+        let _lock = store.lock()?;
+        let (d, mut t) = self.load(id)?;
+        if t.service != Service::Sshd || t.state != TransactionState::PendingConfirmation {
+            return Err("only a pending SSH transaction can be confirmed".into());
+        }
         let pam = Directory::open(&self.pam, false, self.uid)?;
-        let current = pam.read(Service::Test.name(), false, LIMIT)?;
+        if t.confirmation_deadline.is_none_or(|n| {
+            n <= SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(u64::MAX)
+        }) {
+            self.restore(&pam, &d, &mut t)?;
+            return Err("confirmation expired; original restored".into());
+        }
+        self.verify_after(&pam, &t)?;
+        Self::verified_backup(
+            &d,
+            &t,
+            t.before.as_ref().ok_or("original snapshot missing")?,
+        )?;
+        #[cfg(not(test))]
+        {
+            let v = super::ssh_guard::SshValidator;
+            v.prerequisites(&t.self_test_user)?;
+            v.authenticate(&t.self_test_user)?;
+        }
+        if t.confirmation_deadline.is_none_or(|n| {
+            n <= SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(u64::MAX)
+        }) {
+            self.restore(&pam, &d, &mut t)?;
+            return Err("confirmation expired during validation; original restored".into());
+        }
+        self.emit(&t, EventType::PolicyApplied, "validated")?;
+        t.state = TransactionState::Committed;
+        t.reason = "confirmed".into();
+        self.save(&d, &t)?;
+        super::ssh_guard::disarm(id)?;
+        Ok(t)
+    }
+    /// Called by the already-armed monotonic systemd timer; committed transactions are untouched.
+    pub fn expire(&self, id: &str) -> Result<Transaction, Error> {
+        self.root()?;
+        let store = self.store(false)?;
+        let _lock = store.lock()?;
+        let (d, mut t) = self.load(id)?;
+        if t.service == Service::Sshd
+            && !matches!(
+                t.state,
+                TransactionState::Committed | TransactionState::RolledBack
+            )
+        {
+            let pam = Directory::open(&self.pam, false, self.uid)?;
+            self.restore(&pam, &d, &mut t)?;
+        }
+        Ok(t)
+    }
+    /// After reboot transient timers are gone; explicit root recovery consumes persisted deadlines.
+    pub fn recover_expired(&self) -> Result<Vec<Transaction>, Error> {
+        self.root()?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let mut out = vec![];
         for t in self.transactions()? {
+            if t.service == Service::Sshd
+                && t.confirmation_deadline.is_some_and(|n| n <= now)
+                && !matches!(
+                    t.state,
+                    TransactionState::Committed | TransactionState::RolledBack
+                )
+            {
+                out.push(self.expire(&t.id)?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn recovery_status(&self) -> Result<Vec<(Transaction, String)>, Error> {
+        let pam = Directory::open(&self.pam, false, self.uid)?;
+
+        let mut out = vec![];
+        for t in self.transactions()? {
+            let current = pam.read(t.service.name(), false, LIMIT)?;
             if !matches!(
                 t.state,
                 TransactionState::Committed | TransactionState::RolledBack

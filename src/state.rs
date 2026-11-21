@@ -203,6 +203,31 @@ impl State {
         }
         result
     }
+    /// Read a bounded suffix without creating a directory, log or lock.
+    pub(crate) fn notification_tail(&self, limit: u64) -> Result<Vec<u8>, Error> {
+        let mut file = match self.file("notifications.jsonl", OFlags::RDONLY) {
+            Ok(file) => file,
+            Err(error)
+                if error.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT) =>
+            {
+                return Ok(Vec::new())
+            }
+            Err(error) => return Err(error),
+        };
+        let len = file.metadata()?.len();
+        let start = len.saturating_sub(limit);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.take(len - start).read_to_end(&mut bytes)?;
+        if start > 0 {
+            let first_record = bytes
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(bytes.len(), |i| i + 1);
+            bytes.drain(..first_record);
+        }
+        Ok(bytes)
+    }
     pub fn append_notification(&self, payload: &[u8]) -> Result<(), Error> {
         let _lock = self.lock("notifications.lock")?;
         let mut file = self.file(

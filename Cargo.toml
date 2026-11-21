@@ -1,8 +1,8 @@
 [package]
 name = "pam-manager"
-version = "0.2.0"
+version = "0.3.0-rc.1"
 edition = "2021"
-description = "Read-only Linux PAM and device analyzer"
+description = "Linux PAM inspection, authentication events and scoped policy tools"
 license = "MIT"
 repository = "https://github.com/DenisGraffDenCorp/PAM-Manager"
 
@@ -28,4 +28,5 @@ getrandom = "0.4"
 zeroize = "1"
 
 [features]
+arch-package = []
 policy-test-hooks = []

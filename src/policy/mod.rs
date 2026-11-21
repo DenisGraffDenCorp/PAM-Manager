@@ -1,25 +1,61 @@
-//! Narrow policy domain: TEST SERVICE ONLY. No executable or path comes from TOML.
+//! Narrow policy domain. Executable and service paths come from build layouts.
 use crate::state::Error;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 pub mod audit;
 pub mod engine;
 pub(crate) mod filesystem;
-pub const STACK: &str =
+pub mod ssh_block;
+pub(crate) mod ssh_guard;
+const LEGACY_STACK: &str =
     "auth required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb auth usb\n";
-pub const DESIRED: &str = "# PAM Manager: TEST SERVICE ONLY; managed USB authentication\nauth required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb auth usb\n";
+const LEGACY_DESIRED: &str = "# PAM Manager: TEST SERVICE ONLY; managed USB authentication\nauth required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb auth usb\n";
+const PACKAGED_STACK: &str =
+    "auth required pam_exec.so seteuid /usr/lib/pam-manager/pam-manager-usb auth usb\n";
+const PACKAGED_DESIRED: &str = "# PAM Manager: TEST SERVICE ONLY; managed USB authentication\nauth required pam_exec.so seteuid /usr/lib/pam-manager/pam-manager-usb auth usb\n";
+pub const STACK: &str = if cfg!(feature = "arch-package") {
+    PACKAGED_STACK
+} else {
+    LEGACY_STACK
+};
+pub const DESIRED: &str = if cfg!(feature = "arch-package") {
+    PACKAGED_DESIRED
+} else {
+    LEGACY_DESIRED
+};
+
+fn known_managed_stack(stack: &str) -> bool {
+    matches!(
+        stack,
+        LEGACY_STACK | LEGACY_DESIRED | PACKAGED_STACK | PACKAGED_DESIRED
+    )
+}
+
+fn known_rendered_hash(value: &str) -> bool {
+    [LEGACY_DESIRED, PACKAGED_DESIRED]
+        .iter()
+        .any(|stack| hash(stack.as_bytes()) == value)
+}
 pub const LIMIT: usize = 16384;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Service {
     #[serde(rename = "pam-manager-test")]
     Test,
+    #[serde(rename = "sshd")]
+    Sshd,
 }
 impl Service {
     pub fn name(self) -> &'static str {
-        "pam-manager-test"
+        match self {
+            Self::Test => "pam-manager-test",
+            Self::Sshd => "sshd",
+        }
     }
     pub fn path(self) -> &'static str {
-        "/etc/pam.d/pam-manager-test"
+        match self {
+            Self::Test => "/etc/pam.d/pam-manager-test",
+            Self::Sshd => "/etc/pam.d/sshd",
+        }
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,7 +63,10 @@ impl Service {
 pub struct DesiredPolicy {
     pub service: Service,
     pub self_test_user: String,
+    #[serde(default)]
     pub auth: Vec<Auth>,
+    #[serde(default)]
+    pub account: Vec<AccountGate>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +74,18 @@ pub struct Auth {
     #[serde(rename = "type")]
     pub kind: Primitive,
     pub control: Control,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountGate {
+    #[serde(rename = "type")]
+    pub kind: GatePrimitive,
+    pub user: String,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GatePrimitive {
+    UsbGate,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,15 +107,33 @@ impl DesiredPolicy {
         Ok(p)
     }
     pub fn validate(&self) -> Result<(), Error> {
-        if self.auth.len() != 1 || !crate::usb_auth::valid_user(&self.self_test_user) {
-            return Err(
-                "one required USB primitive and a valid self-test user are required".into(),
-            );
+        match self.service {
+            Service::Test
+                if self.auth.len() == 1
+                    && self.account.is_empty()
+                    && crate::usb_auth::valid_user(&self.self_test_user) =>
+            {
+                Ok(())
+            }
+            Service::Sshd
+                if self.auth.is_empty()
+                    && self.account.len() == 1
+                    && self.account[0].user == "usbssh"
+                    && self.self_test_user == "usbssh" =>
+            {
+                Ok(())
+            }
+            _ => Err(
+                "only one required USB test primitive or usbssh scoped SSH account gate is allowed"
+                    .into(),
+            ),
         }
-        Ok(())
     }
     pub fn render(&self) -> &'static str {
-        DESIRED
+        match self.service {
+            Service::Test => DESIRED,
+            Service::Sshd => ssh_block::BLOCK,
+        }
     }
 }
 pub fn hash(bytes: &[u8]) -> String {
@@ -101,6 +170,8 @@ pub struct ChangePlan {
     after_hash: String,
     policy_source_hash: String,
     self_test_user: String,
+    pam_type: String,
+    managed_user: Option<String>,
     create: bool,
     changes: bool,
 }
@@ -114,14 +185,21 @@ impl ChangePlan {
         let before = current.as_ref().map(|x| x.0.clone());
         let text = current.map(|x| String::from_utf8(x.1)).transpose()?;
         // Refuse to replace an unfamiliar stack, even on the isolated service.
-        if let Some(s) = &text {
-            if s != STACK && s != DESIRED {
-                return Err(
-                    "existing isolated stack is not recognized; no automatic overwrite".into(),
-                );
+        if policy.service == Service::Test {
+            if let Some(s) = &text {
+                if !known_managed_stack(s) {
+                    return Err(
+                        "existing isolated stack is not recognized; no automatic overwrite".into(),
+                    );
+                }
             }
         }
-        let desired = policy.render().to_string();
+        let desired = match policy.service {
+            Service::Test => policy.render().to_string(),
+            Service::Sshd => {
+                ssh_block::render(text.as_deref().ok_or("sshd PAM must already exist")?)?
+            }
+        };
         let old: Vec<_> = text
             .as_deref()
             .unwrap_or("")
@@ -130,6 +208,17 @@ impl ChangePlan {
             .collect();
         let new: Vec<_> = desired.lines().map(str::to_string).collect();
         Ok(Self {
+            pam_type: if policy.service == Service::Sshd {
+                "account"
+            } else {
+                "auth"
+            }
+            .into(),
+            managed_user: if policy.service == Service::Sshd {
+                Some("usbssh".into())
+            } else {
+                None
+            },
             service: policy.service,
             path: policy.service.path().into(),
             added: new.iter().filter(|s| !old.contains(s)).cloned().collect(),

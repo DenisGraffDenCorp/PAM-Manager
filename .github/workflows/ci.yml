@@ -4,16 +4,22 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Rust checks
         run: |
           cargo fmt --check
-          cargo test --all-targets
-          cargo clippy --all-targets --all-features -- -D warnings
+          cargo check --locked
+          cargo test --all-targets --locked
+          cargo clippy --all-targets --all-features --locked -- -D warnings
           bash -n install.sh
           bash install.sh --self-test
           git diff --check
@@ -23,7 +29,9 @@ jobs:
     container:
       image: kalilinux/kali-rolling
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Install build dependencies
         run: |
           apt-get update
@@ -31,7 +39,7 @@ jobs:
       - name: Build and test on Kali Rolling
         shell: bash
         run: |
-          cargo test --all-targets
-          cargo build --release
+          cargo test --all-targets --locked
+          cargo build --release --locked
           bash -n install.sh
           bash install.sh --self-test

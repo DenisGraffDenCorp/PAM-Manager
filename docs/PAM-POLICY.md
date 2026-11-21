@@ -1,9 +1,12 @@
 # PAM Policy Transactions — TEST SERVICE ONLY
 
-**Allowlist: `pam-manager-test` → `/etc/pam.d/pam-manager-test`, and nothing else.**
-`sshd`, `sudo`, `login`, `su`, all `common-*`, system-auth and display managers are
-rejected by the typed service parser. This milestone implements the transaction
-infrastructure; it does not impose USB on real sign-in services.
+The Arch package supports applying policy to the isolated `pam-manager-test`
+service at `/etc/pam.d/pam-manager-test`. Preview, installation and ordinary menu
+navigation leave authentication configuration unchanged. The typed service parser
+rejects `sudo`, `login`, `su`, `common-*`, `system-auth` and display managers.
+
+The prior experimental `sshd` gate is scoped to `usbssh` and the Debian test VM.
+Arch builds reject SSH apply and confirmation. See the test setup below.
 
 ## Format / Формат
 
@@ -18,9 +21,10 @@ control = "required"
 Exactly one required USB primitive is accepted. Unknown fields, duplicate entries,
 other controls/modules, executables, arguments and paths fail parsing. UTF-8 TOML
 is limited to 16 KiB. The renderer supplies a fixed TEST SERVICE ONLY comment and
-`auth required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb auth usb`.
-Existing content must be exactly the original isolated USB line or the canonical
-rendered stack; unfamiliar existing PAM stacks are refused.
+a `pam_exec.so seteuid` entry. The Arch package renders
+`/usr/lib/pam-manager/pam-manager-usb auth usb`. The Debian test setup renders
+`/usr/local/libexec/pam-manager-usb auth usb`. Both layouts recognize the original
+managed contents and backup hashes. Other existing PAM stacks are rejected.
 
 The policy file and every parent directory must be root:root, without group/world
 write permission and without symlinks; policy must be regular and have one link.
@@ -118,21 +122,22 @@ there is no unsafe fallback. Arbitrary crash leftovers named `.pam-manager-*` ar
 not automatically deleted: retain them for investigation; the verified original
 backup is the recovery source.
 
-Validation checks trusted absolute pamtester/helper/module paths, ownership,
-permissions, file type, one link and parent directories. Debian x86_64/aarch64
-multiarch and `/usr/lib/security/pam_exec.so` layouts are supported. A bounded
-absolute `/usr/bin/pamtester` subprocess gets an empty environment plus LC_ALL=C,
-closed stdin and discarded output; no PATH search or inherited LD/HOME selectors.
-Use the statically linked helper/privileged CLI build described in USB-AUTH.md to
-avoid loader environment processing before Rust starts. Dynamic binary startup
-cannot be secured retroactively by `Command::env_clear`.
+Validation checks trusted absolute probe, helper and module paths, including
+ownership, permissions, file type, link count and parent directories. Debian
+x86_64/aarch64 multiarch and Arch `/usr/lib/security/pam_exec.so` are supported.
+Debian uses `/usr/bin/pamtester`. The Arch package bundles a fixed non-interactive
+`/usr/lib/pam-manager/pam-manager-pam-probe` linked to system libpam. The probe can
+authenticate only through `pam-manager-test` and refuses PAM conversations.
+The bounded probe subprocess gets an empty environment plus `LC_ALL=C`, closed
+stdin and discarded output. The USB helper itself is statically linked because
+PAM supplies its environment before the helper can validate it.
 
 ## Post-apply PAM verification and rollback
 
 The destination must match the canonical renderer bytes/hash and expected owner,
 group/mode, be regular/no symlink/one link, and retain trusted module/helper paths.
 Self-test requires a non-revoked registration for the named user with explicit
-`test_medium=true`. It calls real pamtester for that user's valid virtual token,
+`test_medium=true`. It calls the PAM probe for that user's valid virtual token,
 then for a fresh nonexistent/unregistered username (absent factor) and requires
 failure. This negative probe does not mutate a mounted token or registration.
 The integration suite additionally removes the actual valid user's token.key
@@ -169,8 +174,9 @@ failpoints, arbitrary validation commands or VirtualBox operations in the produc
 native journald records with transaction ID, typed service, result derived from the
 event kind, before/after hashes and reason category; no PAM contents/token material.
 Hashes describe the transaction original/planned states; rollback reason confirms
-the verified restoration of the original hash. The parser requires `_UID=0` and `_EXE=/usr/local/bin/pam-manager`; typed hashes/IDs
-are validated. Extra diagnostics are in Event.source_fields. Rules match new kinds
+the verified restoration of the original hash. The parser requires `_UID=0` and
+an exact managed `_EXE` path (`/usr/bin/pam-manager` or `/usr/local/bin/pam-manager`).
+Typed hashes and IDs are validated. Extra diagnostics are in Event.source_fields. Rules match new kinds
 without special-case changes; a synthetic rollback Rule test covers this. No
 mandatory/default SSH notification is added. Preview deliberately emits no audit;
 PlanCreated is emitted when an explicit apply creates a durable transaction.
@@ -183,3 +189,20 @@ unexpected content refusal, stale inode/fingerprint, root requirement, actual
 owner/mode/hardlink guards and a separate process holding the apply lock. Finish
 with a static production rebuild **without** test hooks. The public work report
 records transaction IDs/hashes and evidence paths.
+
+## Debian test VM SSH gate
+
+The prior VM experiment used a fixed account gate for the `usbssh` test account
+and a root-owned `ssh-gate.toml` binding to its registered virtual token. The
+renderer inserts one block at the Debian account anchor and preserves the other
+bytes of the PAM stack. Apply requires a fresh pinned loopback `pamtest` SSH
+login, a valid token, a valid `sshd` configuration and installed test binaries.
+The root transaction arms a two-minute rollback timer before writing the block.
+`pam confirm ID` requires a valid token and fresh recovery login and cancels the
+timer after saving the committed transaction. If the VM reboots, root can run
+`pam recover-expired` using the persisted deadline and verified original backup.
+
+The prior run demonstrated verified-token login, absent/wrong token denial, real
+notifications and manual and timed rollback. The VM retains the restored `sshd`
+configuration. Before uninstalling any binary referenced by an applied policy,
+roll back that policy while the helper and its backup are available.

@@ -1,0 +1,6 @@
+# DISPOSABLE VM ONLY. usbssh is the only supported managed SSH user.
+service = "sshd"
+self_test_user = "usbssh"
+[[account]]
+type = "usb_gate"
+user = "usbssh"

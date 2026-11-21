@@ -17,7 +17,7 @@ pub struct Target {
     pub receiver_binary: String,
 }
 fn receiver() -> String {
-    "/usr/local/bin/pam-manager".into()
+    crate::paths::CLI_PATH.into()
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]

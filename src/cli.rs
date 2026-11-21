@@ -11,9 +11,7 @@ use pam_manager::metadata::{source, MetadataScope};
 use pam_manager::model::*;
 use pam_manager::modules::PROJECT_MODULES;
 use pam_manager::paths::SystemRoot;
-use pam_manager::update::{
-    canonical_repository, update_from_repository, SystemUpdateRunner, UpdateError,
-};
+use pam_manager::update::{check_update, InstallSource, UpdateChannel};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt;
@@ -27,7 +25,7 @@ pub struct CliError {
 }
 
 impl CliError {
-    fn new(language: Language, message: impl Into<String>) -> Self {
+    pub(crate) fn new(language: Language, message: impl Into<String>) -> Self {
         Self {
             language,
             message: message.into(),
@@ -93,9 +91,7 @@ pub fn run(args: Vec<String>) -> Result<(), CliError> {
         return Ok(());
     }
     if options.command == Command::Update {
-        run_update(translator)?;
-        println!("{}", update_success(translator));
-        return Ok(());
+        return run_update(translator);
     }
     if let Command::Events(events) = &options.command {
         if options.root != std::path::Path::new("/") {
@@ -355,8 +351,8 @@ fn interactive(
         let tr = Translator::new(language);
         separate_screen();
         println!("{}", main_menu(tr));
-        match normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), language)?.as_str()
-        {
+        let choice = normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), language)?;
+        match choice.as_str() {
             "1" => pause_view(
                 &status_view(
                     analysis,
@@ -378,7 +374,7 @@ fn interactive(
                 }
             }
             "5" => {
-                if interactive_pam(analysis, tr, color)? {
+                if interactive_pam(analysis, root, tr, color)? {
                     return Ok(());
                 }
             }
@@ -402,6 +398,27 @@ fn interactive(
                 }
             }
             "7" => interactive_update(tr)?,
+            "8" | "9" => {
+                if root.resolve("/") != std::path::Path::new("/") {
+                    pause_view(
+                        tr.choose(
+                            "Операции доступны для текущей системы.",
+                            "Operations require the running system.",
+                        ),
+                        language,
+                    )?;
+                    continue;
+                }
+                let menu = crate::operations_menu::Menu { tr, color };
+                let exit = if choice == "8" {
+                    menu.activity()?
+                } else {
+                    menu.tokens()?
+                };
+                if exit {
+                    return Ok(());
+                }
+            }
             "0" | "q" | "quit" => return Ok(()),
             _ => {}
         }
@@ -415,82 +432,109 @@ fn interactive_update(tr: Translator) -> Result<(), CliError> {
         match normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), tr.language())?.as_str()
         {
             "1" => {
-                let message = match run_update(tr) {
-                    Ok(()) => update_success(tr),
-                    Err(error) => {
-                        println!("{error}");
-                        tr.choose(
-                            "Текущая установленная версия не изменена.",
-                            "The currently installed version was not changed.",
-                        )
-                    }
-                };
-                pause_view(message, tr.language())?;
+                if let Err(error) = run_update(tr) {
+                    println!("{error}");
+                }
+                let _ = prompt(
+                    tr.choose("Enter — назад: ", "Enter — back: "),
+                    tr.language(),
+                )?;
             }
-            "" | "b" => return Ok(()),
+            "" | "b" | "0" | "q" | "quit" => return Ok(()),
             _ => {}
         }
     }
 }
 
-fn update_success(tr: Translator) -> &'static str {
-    tr.choose(
-        "PAM Manager обновлён. Перезапустите программу для запуска новой версии.",
-        "PAM Manager was updated. Restart the program to run the new version.",
-    )
-}
-
 fn run_update(tr: Translator) -> Result<(), CliError> {
-    update_from_repository(canonical_repository(), &SystemUpdateRunner)
-        .map_err(|error| update_error(tr, error))
-}
-
-fn update_error(tr: Translator, error: UpdateError) -> CliError {
-    let message = match error {
-        UpdateError::RepositoryUnavailable => tr.choose(
-            "canonical GitHub repository ещё не настроен в package metadata",
-            "the canonical GitHub repository is not configured in package metadata",
-        ),
-        UpdateError::MissingCommand("cargo") => tr.choose(
-            "команда cargo не найдена",
-            "the cargo command was not found",
-        ),
-        UpdateError::MissingCommand("git") => {
-            tr.choose("команда git не найдена", "the git command was not found")
+    let result = check_update().map_err(|error| {
+        CliError::new(
+            tr.language(),
+            format!(
+                "{}: {error}",
+                tr.choose("Не удалось проверить релизы", "Could not check releases")
+            ),
+        )
+    })?;
+    println!(
+        "{}: {}",
+        tr.choose("Текущая версия", "Current version"),
+        result.current
+    );
+    let source = match result.install_source {
+        InstallSource::Pacman => "pacman",
+        InstallSource::Cargo => "Cargo",
+        InstallSource::Unmanaged => {
+            tr.choose("самостоятельная установка", "unmanaged installation")
         }
-        UpdateError::MissingCommand(_) => tr.choose(
-            "не найдена необходимая команда",
-            "a required command was not found",
-        ),
-        UpdateError::LaunchFailed(_) => tr.choose(
-            "не удалось запустить cargo install",
-            "could not start cargo install",
-        ),
-        UpdateError::InstallFailed => tr.choose(
-            "cargo install не смог установить обновление",
-            "cargo install could not install the update",
-        ),
     };
-    CliError::new(tr.language(), message)
+    let channel = match result.channel {
+        UpdateChannel::Stable => tr.choose("стабильный", "stable"),
+        UpdateChannel::Preview => tr.choose("предварительный", "preview"),
+    };
+    println!(
+        "{}: {source}",
+        tr.choose("Установлено через", "Installed via")
+    );
+    println!("{}: {channel}", tr.choose("Канал", "Channel"));
+    let Some(release) = result.latest else {
+        println!(
+            "{}",
+            tr.choose(
+                "В этом канале пока нет релизов.",
+                "No releases yet in this channel."
+            )
+        );
+        return Ok(());
+    };
+    println!(
+        "{}: {}\n{}",
+        tr.choose("Релиз на GitHub", "GitHub release"),
+        release.version,
+        release.url
+    );
+    if result.update_available {
+        println!(
+            "{}",
+            tr.choose(
+                "Доступна более новая версия.",
+                "A newer version is available."
+            )
+        );
+        match result.install_source {
+            InstallSource::Pacman => println!("{}", tr.choose(
+                "Скачайте и проверьте пакет Arch из этого релиза, затем выполните: sudo pacman -U ./ФАЙЛ.pkg.tar.zst",
+                "Download and verify the Arch package from this release, then run: sudo pacman -U ./FILE.pkg.tar.zst"
+            )),
+            InstallSource::Cargo => println!("{}", tr.choose(
+                "Следуйте инструкции релиза. На Arch используйте пакет pacman и уберите старый Cargo executable из PATH.",
+                "Follow the release instructions. On Arch, use the pacman package and remove the old Cargo executable from PATH."
+            )),
+            InstallSource::Unmanaged => println!("{}", tr.choose(
+                "Для обновления следуйте инструкции релиза для вашей системы.",
+                "Follow the release instructions for your system to update."
+            )),
+        }
+    } else {
+        println!(
+            "{}",
+            tr.choose(
+                "Более новой версии в этом канале нет.",
+                "No newer version is available in this channel."
+            )
+        );
+    }
+    Ok(())
 }
 
 fn update_view(tr: Translator) -> String {
     format!(
-        "{}\n{}\n\n{:<20} {}\n{:<20} {}\n\n  1  {}\n  Enter/b  {}",
+        "{}\n{}\n\n{}: {}\n\n  1  {}\n  Enter/b  {}",
         tr.choose("Обновление", "Update"),
         line(),
         tr.choose("Текущая версия", "Current version"),
         env!("CARGO_PKG_VERSION"),
-        tr.choose("Источник", "Source"),
-        if canonical_repository().is_some() {
-            "GitHub"
-        } else {
-            "—"
-        },
-        tr.choose(
-            "Обновить до последней версии",
-            "Update to the latest version"
-        ),
+        tr.choose("Проверить релизы GitHub", "Check GitHub releases"),
         tr.choose("Назад", "Back")
     )
 }
@@ -572,7 +616,12 @@ fn interactive_devices(root: &SystemRoot, tr: Translator) -> Result<bool, CliErr
     }
 }
 
-fn interactive_pam(analysis: &PamAnalysis, tr: Translator, color: Color) -> Result<bool, CliError> {
+fn interactive_pam(
+    analysis: &PamAnalysis,
+    root: &SystemRoot,
+    tr: Translator,
+    color: Color,
+) -> Result<bool, CliError> {
     loop {
         separate_screen();
         println!("{}", pam_menu(tr));
@@ -592,6 +641,19 @@ fn interactive_pam(analysis: &PamAnalysis, tr: Translator, color: Color) -> Resu
                 &configuration_check_view(analysis, tr, color),
                 tr.language(),
             )?,
+            "4" => {
+                if root.resolve("/") != std::path::Path::new("/") {
+                    pause_view(
+                        tr.choose(
+                            "Операции доступны для текущей системы.",
+                            "Operations require the running system.",
+                        ),
+                        tr.language(),
+                    )?;
+                } else if (crate::operations_menu::Menu { tr, color }).policy()? {
+                    return Ok(true);
+                }
+            }
             "" | "b" => return Ok(false),
             "0" | "q" | "quit" => return Ok(true),
             _ => {}
@@ -1346,7 +1408,8 @@ fn line() -> String {
 }
 fn main_menu(tr: Translator) -> String {
     format!(
-        "PAM Manager v0.2\n{}\n\n  1  {}\n  2  {}\n  3  {}\n  4  {}\n  5  PAM\n  6  {}\n  7  {}\n  0  {}\n",
+        "PAM Manager {}\n{}\n\n  1  {}\n  2  {}\n  3  {}\n  4  {}\n  5  PAM\n  6  {}\n  7  {}\n  8  {}\n  9  {}\n  0  {}\n",
+        env!("CARGO_PKG_VERSION"),
         line(),
         tr.choose("Статус", "Status"),
         tr.choose("Пользователи", "Users"),
@@ -1354,21 +1417,24 @@ fn main_menu(tr: Translator) -> String {
         tr.choose("USB-устройства", "USB devices"),
         tr.choose("Язык", "Language"),
         tr.choose("Обновление", "Update"),
+        tr.choose("Журнал, правила и уведомления", "Events, rules and notifications"),
+        tr.choose("Управление USB-токенами", "USB token management"),
         tr.choose("Выход", "Exit")
     )
 }
 fn pam_menu(tr: Translator) -> String {
     format!(
-        "PAM\n{}\n\n  1  {}\n  2  {}\n  3  {}\n  Enter/b  {}",
+        "PAM\n{}\n\n  1  {}\n  2  {}\n  3  {}\n  4  {}\n  Enter/b  {}",
         line(),
         tr.choose("Модули", "Modules"),
         tr.choose("Конфигурации входа", "Sign-in configurations"),
         tr.choose("Проверка конфигурации", "Configuration check"),
+        tr.choose("Управление PAM Policy", "Manage PAM policy"),
         tr.choose("Назад", "Back")
     )
 }
 fn help(tr: Translator) -> String {
-    format!("PAM Manager v0.2 — {}\n\n{}: pam-manager [OPTIONS] [COMMAND]\n\nstatus | users [--all] | access | modules | module NAME\nservices | service NAME | usb | device ID | update\nevents [--user NAME] [--service NAME] [--limit 1..1000]\n       [--since TIME] [--failed | --success] [--json] [--follow]\nrules validate PATH | monitor [--rules PATH] | notify receive\npam plan --policy PATH [--json] | pam apply --policy PATH --expect-hash HASH --expect-plan HASH\npam transactions | pam recovery | pam rollback ID\nusb enroll|verify --path PATH --user NAME | usb list | usb revoke ID\n\n--root PATH  --lang ru|en  --no-color", tr.choose("управление пользователями и аутентификацией через PAM (только чтение)", "Linux user and PAM authentication management (read-only)"), tr.choose("Использование", "Usage"))
+    format!("PAM Manager {} — {}\n\n{}: pam-manager [OPTIONS] [COMMAND]\n\nstatus | users [--all] | access | modules | module NAME\nservices | service NAME | usb | device ID | update\nevents [--user NAME] [--service NAME] [--limit 1..1000]\n       [--since TIME] [--failed | --success] [--json] [--follow]\nrules validate PATH | monitor [--rules PATH] | notify receive\npam plan --policy PATH [--json] | pam apply --policy PATH --expect-hash HASH --expect-plan HASH\npam transactions | pam recovery | pam rollback ID | pam confirm ID | pam recover-expired\nusb enroll|verify --path PATH --user NAME | usb list | usb revoke ID\n\n--root PATH  --lang ru|en  --no-color", env!("CARGO_PKG_VERSION"), tr.choose("просмотр и явное управление PAM в Linux", "Linux PAM inspection and explicit policy operations"), tr.choose("Использование", "Usage"))
 }
 fn pause_view(view: &str, language: Language) -> Result<(), CliError> {
     separate_screen();
@@ -1379,19 +1445,23 @@ fn pause_view(view: &str, language: Language) -> Result<(), CliError> {
     )?;
     Ok(())
 }
-fn normalized_prompt(label: &str, language: Language) -> Result<String, CliError> {
-    prompt(label, language).map(|value| value.to_ascii_lowercase())
+pub(crate) fn normalized_prompt(label: &str, language: Language) -> Result<String, CliError> {
+    read_prompt(label, language)
+        .map(|value| value.unwrap_or_else(|| "q".into()).to_ascii_lowercase())
 }
-fn prompt(label: &str, language: Language) -> Result<String, CliError> {
+pub(crate) fn prompt(label: &str, language: Language) -> Result<String, CliError> {
+    read_prompt(label, language).map(Option::unwrap_or_default)
+}
+fn read_prompt(label: &str, language: Language) -> Result<Option<String>, CliError> {
     print!("{label}");
     io::stdout()
         .flush()
         .map_err(|error| CliError::new(language, error.to_string()))?;
     let mut input = String::new();
-    io::stdin()
+    let bytes = io::stdin()
         .read_line(&mut input)
         .map_err(|error| CliError::new(language, error.to_string()))?;
-    Ok(input.trim().into())
+    Ok((bytes > 0).then(|| input.trim().into()))
 }
 fn separate_screen() {
     if io::stdout().is_terminal() {
@@ -1400,7 +1470,7 @@ fn separate_screen() {
         println!();
     }
 }
-fn terminal_width() -> usize {
+pub(crate) fn terminal_width() -> usize {
     env::var("COLUMNS")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -1416,11 +1486,8 @@ fn read_error(language: Language, error: pam_manager::ReadError) -> CliError {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        language_override, parse_args, update_error, update_success, update_view, Command,
-    };
-    use pam_manager::locale::Language;
-    use pam_manager::update::UpdateError;
+    use super::{language_override, parse_args, update_view, Command};
+    use pam_manager::locale::{Language, Translator};
     #[test]
     fn parses_product_commands() {
         assert_eq!(
@@ -1452,33 +1519,7 @@ mod tests {
                 .command,
             Command::Update
         );
-        assert!(
-            update_view(pam_manager::locale::Translator::new(Language::Russian))
-                .contains("Обновить до последней версии")
-        );
-        assert!(
-            update_success(pam_manager::locale::Translator::new(Language::Russian))
-                .contains("Перезапустите программу")
-        );
-        assert!(
-            update_success(pam_manager::locale::Translator::new(Language::English))
-                .contains("Restart the program")
-        );
-        assert!(
-            update_view(pam_manager::locale::Translator::new(Language::English))
-                .contains("Update to the latest version")
-        );
-        assert!(update_error(
-            pam_manager::locale::Translator::new(Language::Russian),
-            UpdateError::MissingCommand("cargo")
-        )
-        .to_string()
-        .contains("cargo не найдена"));
-        assert!(update_error(
-            pam_manager::locale::Translator::new(Language::English),
-            UpdateError::MissingCommand("cargo")
-        )
-        .to_string()
-        .contains("cargo command was not found"));
+        assert!(update_view(Translator::new(Language::Russian)).contains("Проверить релизы GitHub"));
+        assert!(update_view(Translator::new(Language::English)).contains("Check GitHub releases"));
     }
 }

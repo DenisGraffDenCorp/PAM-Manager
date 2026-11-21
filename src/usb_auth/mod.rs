@@ -1,6 +1,7 @@
 //! Bearer-secret token factor. Storage identity is discovery, never authentication.
 pub mod linux;
 pub mod pam;
+pub mod ssh_gate;
 use crate::events::{Event, EventResult, EventType};
 use crate::state::{Error, State};
 use serde::{Deserialize, Serialize};
@@ -241,7 +242,11 @@ impl Audit {
             tty: None,
             process: Some("pam-manager-usb".into()),
             systemd_unit: None,
-            source_fields: Default::default(),
+            source_fields: if self.service == "sshd" {
+                [("pam_type".into(), "account".into())].into()
+            } else {
+                [("pam_type".into(), "auth".into())].into()
+            },
         })
     }
 }

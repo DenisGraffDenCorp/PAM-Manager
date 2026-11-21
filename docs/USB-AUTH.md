@@ -59,7 +59,10 @@ policy атомарно: USB secret не удаляется, но переста
 PAM_USER/PAM_SERVICE/PAM_TYPE и предупреждает о controlled environment; seteuid
 использует effective UID вызывающего client. expose_authtok не используется.
 
-Helper — root-owned `/usr/local/libexec/pam-manager-usb`, mode 0755, без setuid bit.
+Helper принадлежит root, имеет mode 0755 и не использует setuid bit.
+Arch-пакет устанавливает `/usr/lib/pam-manager/pam-manager-usb`, а тестовая VM
+использует `/usr/local/libexec/pam-manager-usb`. Установка пакета оставляет PAM
+без изменений. Policy preview показывает путь helper для текущей сборки.
 Это отдельная копия PAM Manager executable, entry `auth usb`. Она bypass-ит CLI
 preferences, не читает stdin, не получает password, не запускает subprocesses,
 не использует PATH/HOME/XDG. Reads allowlisted PAM_USER/PAM_SERVICE/PAM_TYPE только
@@ -103,8 +106,9 @@ pamtester pam-manager-test pamtest authenticate
 
 После реальной verification helper пишет structured Audit в native journald socket:
 version, user, service, success, token_id, reason. Нет raw token/secret/verifier.
-Journal parser принимает только identifier pam-manager-usb с trusted _UID=0 и
-_EXE=/usr/local/libexec/pam-manager-usb. Timestamp берётся из journal. Неподтверждённый
+Journal parser принимает identifier pam-manager-usb при trusted `_UID=0`.
+`_EXE` должен совпадать с одним из двух установочных путей helper выше.
+Timestamp берётся из journal. Неподтверждённый
 origin игнорируется; root остаётся доверенной частью системы и может подделать logs.
 Helper сохраняет process identity ещё 50 ms для journald metadata collection.
 Socket submission не является гарантией fsync journald: audit persistence следует

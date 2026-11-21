@@ -365,11 +365,20 @@ fn pam_group_explanations_are_short_bilingual_and_only_rendered_when_present() {
 #[test]
 fn empty_enter_navigates_back_only_from_nested_selection_screens() {
     let main = run_interactive(b"\nQ\n");
-    assert!(main.matches("PAM Manager v0.2").count() >= 2);
+    assert!(
+        main.matches(concat!("PAM Manager ", env!("CARGO_PKG_VERSION")))
+            .count()
+            >= 2
+    );
 
     let users = run_interactive(b"2\n\nQ\n");
     assert_eq!(users.matches("Номер, a — системные").count(), 1);
-    assert!(users.matches("PAM Manager v0.2").count() >= 2);
+    assert!(
+        users
+            .matches(concat!("PAM Manager ", env!("CARGO_PKG_VERSION")))
+            .count()
+            >= 2
+    );
 
     let modules = run_interactive(b"5\n1\n\nQ\n");
     assert_eq!(modules.matches("Номер модуля, Enter/b").count(), 1);
@@ -386,7 +395,7 @@ fn empty_enter_navigates_back_only_from_nested_selection_screens() {
     assert_eq!(usb.matches("Номер, r — обновить, Enter/b").count(), 1);
 
     let update = run_interactive(b"7\n\nQ\n");
-    assert_eq!(update.matches("Обновить до последней версии").count(), 1);
+    assert_eq!(update.matches("Проверить релизы GitHub").count(), 1);
 }
 
 #[test]
@@ -396,9 +405,13 @@ fn detail_enter_and_case_insensitive_back_and_exit_keep_their_semantics() {
     assert!(detail.matches("Пользователи\n").count() >= 2);
 
     let back = run_interactive(b"2\nB\n0\n");
-    assert!(back.matches("PAM Manager v0.2").count() >= 2);
-    assert!(run_interactive(b"q\n").contains("PAM Manager v0.2"));
-    assert!(run_interactive(b"Q\n").contains("PAM Manager v0.2"));
+    assert!(
+        back.matches(concat!("PAM Manager ", env!("CARGO_PKG_VERSION")))
+            .count()
+            >= 2
+    );
+    assert!(run_interactive(b"q\n").contains(concat!("PAM Manager ", env!("CARGO_PKG_VERSION"))));
+    assert!(run_interactive(b"Q\n").contains(concat!("PAM Manager ", env!("CARGO_PKG_VERSION"))));
 }
 
 #[test]
@@ -452,7 +465,12 @@ fn persisted_language_is_used_and_uppercase_back_navigation_works() {
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.matches("PAM Manager v0.2").count() >= 2);
+    assert!(
+        stdout
+            .matches(concat!("PAM Manager ", env!("CARGO_PKG_VERSION")))
+            .count()
+            >= 2
+    );
 
     std::fs::remove_dir_all(config_home).unwrap();
 }

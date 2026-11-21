@@ -1,10 +1,8 @@
-# PAM Manager v0.2
+# PAM Manager
 
-PAM Manager развивается как **административный инструмент управления
-пользователями и способами аутентификации Linux через PAM**. Текущая v0.2
-работает только для чтения: она показывает учётные записи, доказуемые точки
-входа и проверки, техническую PAM-конфигурацию и USB-накопители, пригодные для
-будущей привязки фактора.
+PAM Manager показывает учётные записи, способы входа, конфигурации PAM и USB
+накопители. В том же консольном интерфейсе доступны события, монитор правил,
+SSH-уведомления, управление тестовыми USB-токенами и явные транзакции PAM.
 
 Поддерживаемые системы:
 
@@ -18,7 +16,7 @@ smoke test на реальном Kali laptop выполняется отдель
 ## Интерфейс
 
 ```text
-PAM Manager v0.2
+PAM Manager 0.3.0-rc.1
 ────────────────────────────────────────
 
   1  Статус
@@ -28,6 +26,8 @@ PAM Manager v0.2
   5  PAM
   6  Язык
   7  Обновление
+  8  Журнал, правила и уведомления
+  9  Управление USB-токенами
   0  Выход
 ```
 
@@ -38,7 +38,7 @@ PAM Manager v0.2
 Экран очищается только в настоящем TTY, перенаправленный вывод не содержит
 управляющих последовательностей очистки.
 
-## Что показывает v0.2
+## Что показывает анализатор
 
 - обычные пользовательские учётные записи в основном списке; system/service
   accounts доступны вторичным действием или `users --all`;
@@ -115,61 +115,18 @@ queries и enrichment через `udevadm info` и `blkid`.
 `$XDG_CONFIG_HOME/pam-manager/config` (fallback `~/.config/pam-manager/config`).
 Отдельный `install.sh` устанавливает только PAM Manager и не меняет PAM.
 
-## Установка
+## Установка и обновление
 
-Из локального checkout на Arch, Kali или Debian:
+Для Arch Linux x86_64 скачайте пакет и `SHA256SUMS` из
+[GitHub Releases](https://github.com/DenisGraffDenCorp/PAM-Manager/releases).
+Проверка происхождения, установка, обновление, удаление и переход с Cargo
+описаны в [руководстве по установке](docs/INSTALL.md).
 
-```bash
-./install.sh
-./install.sh --yes
-./install.sh --lang en
-```
+`pam-manager update` проверяет релизы и показывает инструкцию для текущего
+способа установки. На Arch новый локальный пакет обновляется через `pacman -U`.
 
-Installer определяет систему через `/etc/os-release` и выполняет
-`cargo install --path . --locked --force`. Если не хватает `cargo`, `rustc` или
-нужного для remote mode `git`, он показывает точный список пакетов и спрашивает
-разрешение перед `sudo pacman` либо `sudo apt-get`. `--yes` разрешает установку
-этих известных dependencies для non-interactive запуска. Installer никогда не
-устанавливает PAM-модули и не изменяет `/etc/pam.d`.
-
-Binary устанавливается в Cargo bin directory (обычно `~/.cargo/bin`). Для bash
-и zsh installer может один раз добавить этот каталог в `~/.bashrc` или
-`~/.zshrc`, не дублируя строку.
-
-Первичная установка с canonical GitHub repository на Arch, Kali или Debian:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/DenisGraffDenCorp/PAM-Manager/master/install.sh | bash -s -- --yes
-```
-
-`--yes` разрешает installer установить только отсутствующие build dependencies.
-Без автоматической установки dependencies:
-
-```bash
-git clone https://github.com/DenisGraffDenCorp/PAM-Manager.git
-cd PAM-Manager
-./install.sh
-```
-
-Ручной вариант:
-
-```bash
-cargo install --path .
-pam-manager --version
-```
-
-## Обновление
-
-Явное обновление доступно через `7  Обновление` или:
-
-```bash
-pam-manager update
-```
-
-Updater берёт trusted URL
-`https://github.com/DenisGraffDenCorp/PAM-Manager` из Cargo package metadata и запускает
-`cargo install --git URL --locked --force` без `sh -c`, root и изменения
-developer checkout. Ошибка сети или сборки сохраняет текущий binary.
+Для разработки на Debian, Kali или Arch доступна явная пользовательская сборка
+из checkout через `./install.sh`. Пакет Arch не требует Rust или Cargo.
 
 ## PAM semantics
 
@@ -187,8 +144,9 @@ arguments, direct include/substack и leading `-`. `Referenced` означает
 
 ```bash
 cargo fmt --check
-cargo test --all-targets
-cargo clippy --all-targets --all-features -- -D warnings
+cargo check --locked
+cargo test --all-targets --locked
+cargo clippy --all-targets --all-features --locked -- -D warnings
 bash -n install.sh
 git diff --check
 ```
@@ -227,8 +185,8 @@ ownership через `dpkg-query`.
 Read-only views не меняют пароль, username, groups, account state или security config;
 отдельные explicit USB и isolated policy commands описаны ниже. Не поддерживаются
 phone/MTP/ADB, FIDO2, YubiKey, smart card,
-Bluetooth authentication, GUI, daemon, telemetry или AD. Изменения реальных login
-services остаются roadmap.
+Bluetooth authentication, GUI, daemon, telemetry или AD. SSH USB gate для
+`usbssh` остаётся экспериментом Debian VM.
 
 ## Live Events, Rules и SSH notifications
 
@@ -257,3 +215,17 @@ USB token enrollment/verification/list/revoke и отдельный `pam-manager
 atomic replacement и real PAM self-test; failure вызывает rollback. `sshd`, `sudo`,
 `login`, `su`, common-* и display managers запрещены. Формат, команды, recovery и
 ограничения: [docs/PAM-POLICY.md](docs/PAM-POLICY.md).
+
+## Меню операций
+
+- **Журнал, правила и уведомления** открывает последние события, неудачные попытки
+  и живой журнал. Здесь же можно проверить TOML-правила, запустить foreground
+  monitor и просмотреть получателей и последние 20 полученных уведомлений.
+- **Управление USB-токенами** показывает список и даёт проверить, зарегистрировать
+  или отозвать токен. Операции требуют root. Запись и отзыв требуют подтверждения.
+- **PAM → Управление PAM Policy** отделяет read-only preview и список транзакций
+  от применения и отката. Apply показывает план и передаёт движку ожидаемые
+  хеши. Транзакции SSH на Arch не поддерживаются.
+
+Монитор и живой журнал останавливаются по Ctrl+C. Для полного журнала нужны права
+чтения. Скрипты по-прежнему могут использовать прямые команды, JSON и JSONL.

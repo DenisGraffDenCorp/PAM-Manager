@@ -46,15 +46,7 @@ pub fn run(command: &RuntimeCommand, tr: Translator) -> Result<(), String> {
                     None => RuleEngine::default_path()?,
                 };
                 let engine = RuleEngine::load(&path)?;
-                monitor::run(&engine, |diagnostic| {
-                    let message = match diagnostic {
-                        monitor::Diagnostic::Ready => tr.choose("монитор готов", "monitor ready"),
-                        monitor::Diagnostic::InvalidCursor => tr.choose("cursor повреждён; чтение с самой старой сохранённой записи; возможны повторы и пробелы после удаления journal", "invalid cursor state; resuming from oldest retained entry; duplicates and retention gaps are possible"),
-                        monitor::Diagnostic::StaleCursor => tr.choose("cursor удалён из journal; чтение с самой старой сохранённой записи; возможны повторы и пробелы", "journal cursor is stale after rotation/vacuum; resuming from oldest retained entry; duplicates and a retention gap are possible"),
-                        monitor::Diagnostic::MalformedRecord => tr.choose("повреждённое событие пропущено", "journal record malformed; skipped normalized event"),
-                    };
-                    eprintln!("{}: {message}", tr.choose("Монитор", "Monitor"))
-                })?;
+                monitor_rules(&engine, tr)?;
             }
             RuntimeCommand::Receive => {
                 let state = State::from_environment()?;
@@ -74,6 +66,21 @@ pub fn run(command: &RuntimeCommand, tr: Translator) -> Result<(), String> {
             ),
             localized_detail(&e.to_string(), tr)
         )
+    })
+}
+
+pub(crate) fn monitor_rules(
+    engine: &RuleEngine,
+    tr: Translator,
+) -> Result<(), pam_manager::state::Error> {
+    monitor::run(engine, |diagnostic| {
+        let message = match diagnostic {
+                        monitor::Diagnostic::Ready => tr.choose("монитор готов", "monitor ready"),
+                        monitor::Diagnostic::InvalidCursor => tr.choose("cursor повреждён; чтение с самой старой сохранённой записи; возможны повторы и пробелы после удаления journal", "invalid cursor state; resuming from oldest retained entry; duplicates and retention gaps are possible"),
+                        monitor::Diagnostic::StaleCursor => tr.choose("cursor удалён из journal; чтение с самой старой сохранённой записи; возможны повторы и пробелы", "journal cursor is stale after rotation/vacuum; resuming from oldest retained entry; duplicates and a retention gap are possible"),
+                        monitor::Diagnostic::MalformedRecord => tr.choose("повреждённое событие пропущено", "journal record malformed; skipped normalized event"),
+                    };
+        eprintln!("{}: {message}", tr.choose("Монитор", "Monitor"))
     })
 }
 

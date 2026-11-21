@@ -1,11 +1,13 @@
 """Explicit isolated disposable VM transaction integration; no production PAM service edits."""
-import json, shlex, time
+import json, shlex, time, uuid
 from pathlib import Path
 import paramiko
 setup=Path.home()/'Documents/PAM-Manager-Test-Setup'
 pw=(setup/'user-password.txt').read_text().strip()
 c=paramiko.SSHClient();c.load_host_keys(str(Path.home()/'.ssh/pam-manager-test-known-hosts'));c.set_missing_host_key_policy(paramiko.RejectPolicy());c.connect('127.0.0.1',port=2222,username='pamtest',key_filename=str(Path.home()/'.ssh/pam-manager-test'),allow_agent=False,look_for_keys=False)
 binary='/usr/local/bin/pam-manager'; config='/etc/pam-manager/test-policy.toml'; pam='/etc/pam.d/pam-manager-test'; medium='/mnt/pam-manager-usb-test'; evidence={'completed':False}; active=None
+policy_backup='/var/lib/pam-manager-test/policy-baseline/usb-before-'+uuid.uuid4().hex+'.toml'
+saved_policy=False
 
 def run(cmd,root=True,check=True):
  i,o,e=c.exec_command(("sudo -S -k -p '' " if root else '')+cmd,timeout=40)
@@ -36,8 +38,22 @@ try:
  run('/usr/bin/install -m 0600 /home/pamtest/pam-manager-build/current/examples/pam-manager-test-policy.toml '+config)
  if run('/usr/bin/mountpoint -q '+medium,check=False)[0]:run('/usr/bin/mount -o loop,nodev,nosuid,noexec /var/lib/pam-manager-test/token-medium.img '+medium)
  # Save and restore own protected test registration; no token secrets leave VM.
- run('/usr/bin/cp -p /etc/pam-manager/usb.toml /var/lib/pam-manager-test/policy-baseline/usb-before.toml')
- py("from pathlib import Path;import tomllib;p=Path('/etc/pam-manager/usb.toml');s=p.read_text();d=tomllib.loads(s);assert len(d['tokens'])==1 and d['tokens'][0]['user']=='pamtest' and d['tokens'][0]['test_medium'];p.write_text(s.replace('revoked = true','revoked = false'))")
+ run('/usr/bin/cp -p /etc/pam-manager/usb.toml '+policy_backup)
+ saved_policy=True
+ py("""from pathlib import Path
+import tomllib
+
+policy = Path('/etc/pam-manager/usb.toml')
+prefix, *blocks = policy.read_text().split('[[tokens]]')
+matches = 0
+for index, block in enumerate(blocks):
+    record = tomllib.loads('[[tokens]]' + block)['tokens'][0]
+    if record['user'] == 'pamtest' and record['path'] == '/mnt/pam-manager-usb-test' and record['test_medium']:
+        matches += 1
+        blocks[index] = block.replace('revoked = true', 'revoked = false')
+assert matches == 1
+policy.write_text(prefix + ''.join('[[tokens]]' + block for block in blocks))
+""")
  before=sha();evidence['before_hash']=before
  old=txs();p=plan();assert p['added']==['# PAM Manager: TEST SERVICE ONLY; managed USB authentication'];assert p['removed']==[];assert sha()==before and txs()==old
  dry=json.loads(cli('apply --policy '+config+' --dry-run --json')[1]);assert dry==p;assert txs()==old
@@ -86,7 +102,14 @@ try:
  raw=run('/usr/bin/sha256sum /etc/pam.conf /etc/pam.d/* /etc/sudoers /etc/sudoers.d/*')[1];assert sorted(raw.splitlines())==sorted((setup/'policy-security-before.sha256').read_bytes().splitlines());(setup/'policy-security-after.sha256').write_bytes(raw);evidence['security_files_unchanged']=len(raw.splitlines());evidence['final_hash']=sha();evidence['recovery_empty']=json.loads(cli('recovery')[1])==[]
  run('/usr/bin/true');run('/usr/bin/true',root=False);evidence['completed']=True
 finally:
- if active:rollback(active)
- run('/usr/bin/cp -p /var/lib/pam-manager-test/policy-baseline/usb-before.toml /etc/pam-manager/usb.toml',check=False)
- (setup/'policy-e2e-evidence.json').write_text(json.dumps(evidence,indent=2),encoding='utf8');c.close()
+ try:
+  if active:rollback(active)
+ finally:
+  try:
+   if saved_policy:
+    run('/usr/bin/cp -p '+policy_backup+' /etc/pam-manager/usb.toml')
+    run('/usr/bin/rm '+policy_backup)
+  finally:
+   (setup/'policy-e2e-evidence.json').write_text(json.dumps(evidence,indent=2),encoding='utf8')
+   c.close()
 print(json.dumps(evidence,indent=2))
