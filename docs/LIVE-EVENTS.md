@@ -84,7 +84,10 @@ envelope или отсутствующий cursor останавливает ч�
 ## SSH и receiver
 
 Target задаёт `host`, `port` 1..65535, `user`, absolute `identity_file`, absolute
-`known_hosts_file`, optional `receiver_binary` (default `/usr/local/bin/pam-manager`).
+`known_hosts_file`, optional `receiver_binary`. The Arch package defaults to
+`/usr/bin/pam-manager`; legacy source builds default to `/usr/local/bin/pam-manager`.
+For mixed installations, set the absolute path of the executable on the receiver
+explicitly.
 Host/user принимают только ограниченные address/name символы, executable — safe
 absolute path без shell metacharacters. Никакой пароль в config не используется.
 
@@ -94,7 +97,7 @@ absolute path без shell metacharacters. Никакой пароль в config
 его в target known_hosts; blind ssh-keyscan без проверки не подтверждает identity.
 Private keys хранятся только вне repository с mode 0600. Receiver не требует sudo.
 Для выделенного receiver key можно использовать authorized_keys `restrict` и
-forced command `/usr/local/bin/pam-manager notify receive`; права и exact command
+forced command `/usr/local/bin/pam-manager notify receive` (Arch package: `/usr/bin/pam-manager notify receive`); права и exact command
 должны соответствовать установленному binary. Если receiver имеет иной path,
 одновременно измените target и forced command.
 
