@@ -14,12 +14,13 @@ mkdir -p "$XDG_CONFIG_HOME/pam-manager" "$XDG_STATE_HOME/pam-manager"
 printf 'language=en\n' > "$XDG_CONFIG_HOME/pam-manager/config"
 printf 'preserve this\n' > "$XDG_STATE_HOME/pam-manager/marker"
 snapshot() {
-  local path
+  local path digest
   for path in /etc/pam.d /etc/ssh /etc/sudoers /etc/sudoers.d /etc/passwd /etc/group \
     /etc/shadow /etc/gshadow /etc/pam-manager /var/lib/pam-manager \
     "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"; do
     if [[ -e $path ]]; then
-      tar --format=gnu --sort=name -cf - -C / "${path#/}" | sha256sum
+      digest=$(tar --format=gnu --sort=name -cf - -C / "${path#/}" | sha256sum)
+      printf '%s %s\n' "${digest%% *}" "$path"
     else
       printf 'absent %s\n' "$path"
     fi
@@ -50,6 +51,9 @@ switch_snapshot() {
 case "$platform" in
   apt)
     apt-get -q update
+    # Bring system packages up to date before comparing security files.
+    # apt-get upgrade can also upgrade unrelated packages from system sources.
+    apt-get -qy full-upgrade
     apt-get -qy --no-install-recommends install ca-certificates curl gnupg libpam-modules
     install -d -m755 /etc/apt/keyrings
     curl -fsSL "$url/keys/apt.asc" -o /etc/apt/keyrings/pam-manager.asc
@@ -80,7 +84,7 @@ EOF
     if [[ -n ${NEXT_REPO_TAG:-} ]]; then
       switch_snapshot
       apt-get -q update -o APT::Update::Error-Mode=any
-      apt-get -qy upgrade pam-manager
+      apt-get -qy upgrade
       app "$NEXT_REPO_TAG"
     fi
     apt-get -q update -o APT::Update::Error-Mode=any
@@ -89,7 +93,8 @@ EOF
     expected_failure "$tmp/arch" 'unable to locate|no installation candidate' apt-get -s install pam-manager:arm64
     apt-get -qy purge pam-manager
     [[ ! -e /usr/bin/pam-manager ]]
-    snapshot | cmp - "$tmp/before"
+    snapshot > "$tmp/after"
+    diff -u "$tmp/before" "$tmp/after"
     sed -i "s|^URIs: .*|URIs: ${url%/live}/missing/apt|" /etc/apt/sources.list.d/pam-manager.sources
     expected_failure "$tmp/network" '404|does not have a Release|no longer has a Release' apt-get -q update -o APT::Update::Error-Mode=any
     if [[ ${CHECK_BAD_SIGNATURE:-} == 1 ]]; then
@@ -123,7 +128,8 @@ EOF
     [[ -z $(pacman -Qu pam-manager) ]]
     pacman -R --noconfirm pam-manager
     [[ ! -e /usr/bin/pam-manager ]]
-    snapshot | cmp - "$tmp/before"
+    snapshot > "$tmp/after"
+    diff -u "$tmp/before" "$tmp/after"
     sed -i '\|^Server = .*\/arch/|d' /etc/pacman.conf
     printf 'Server = %s/missing/arch/$arch\n' "${url%/live}" >> /etc/pacman.conf
     expected_failure "$tmp/network" '404|failed to synchronize' pacman -Syy --noconfirm
