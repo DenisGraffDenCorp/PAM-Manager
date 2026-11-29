@@ -83,6 +83,10 @@ grep -q pam_unix.so "$tmp/modules"
   dpkg-deb -x ./lightdm_*.deb "$tmp/display"
 )
 install -m644 /etc/passwd /etc/group "$tmp/display/etc/"
+install -m644 /etc/pam.d/common-* "$tmp/display/etc/pam.d/"
+multiarch=/usr/lib/x86_64-linux-gnu
+install -d "$tmp/display$multiarch"
+cp -a "$multiarch/security" "$tmp/display$multiarch/"
 runuser -u nobody -- /usr/bin/pam-manager --root "$tmp/display" --lang en service lightdm > "$tmp/lightdm"
 grep -q lightdm "$tmp/lightdm"
 printf '8\nb\n9\nb\n5\n4\nb\nb\nq\n' |
