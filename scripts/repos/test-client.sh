@@ -130,6 +130,18 @@ EOF
     [[ ! -e /usr/bin/pam-manager ]]
     snapshot > "$tmp/after"
     diff -u "$tmp/before" "$tmp/after"
+    mkdir "$tmp/other-arch-db"
+    cat > "$tmp/other-arch.conf" <<EOF
+[options]
+Architecture = aarch64
+
+[pam-manager]
+SigLevel = Required TrustedOnly
+Server = $url/arch/\$arch
+EOF
+    expected_failure "$tmp/arch" '404|failed to synchronize' pacman --config "$tmp/other-arch.conf" \
+      --dbpath "$tmp/other-arch-db" -Sy --noconfirm
+
     sed -i '\|^Server = .*\/arch/|d' /etc/pacman.conf
     printf 'Server = %s/missing/arch/$arch\n' "${url%/live}" >> /etc/pacman.conf
     expected_failure "$tmp/network" '404|failed to synchronize' pacman -Syy --noconfirm

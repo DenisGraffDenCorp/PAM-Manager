@@ -79,3 +79,15 @@ jobs:
           bash "$tmp/recipe/scripts/repos/build.sh" "$RUNNER_TEMP/current/"*.deb \
             "$RUNNER_TEMP/current/"*.pkg.tar.zst "$tmp/current" "$tag"
           bash "$tmp/recipe/scripts/repos/test-site.sh" "$tmp/current" "$tag" "$tmp/previous" v0.2.0
+          # Exercise the public verifier against the signed fixture without deploying it.
+          mkdir "$tmp/fixture-bin"
+          cat > "$tmp/fixture-bin/curl" <<'EOF'
+          #!/usr/bin/env bash
+          set -eu
+          [[ $# == 10 && $8 == https://denisgraffdencorp.github.io/PAM-Manager/* && $9 == -o ]]
+          relative=${8#https://denisgraffdencorp.github.io/PAM-Manager/}
+          cp -- "$PAM_REPO_FIXTURE/$relative" "${10}"
+          EOF
+          chmod +x "$tmp/fixture-bin/curl"
+          PAM_REPO_FIXTURE="$tmp/current" PATH="$tmp/fixture-bin:$PATH" \
+            bash "$tmp/recipe/scripts/repos/verify-public.sh" https://denisgraffdencorp.github.io/PAM-Manager "$tag"
