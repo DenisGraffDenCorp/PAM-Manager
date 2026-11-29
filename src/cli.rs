@@ -504,12 +504,12 @@ fn run_update(tr: Translator) -> Result<(), CliError> {
         );
         match result.install_source {
             InstallSource::Pacman => println!("{}", tr.choose(
-                "Скачайте и проверьте пакет Arch из этого релиза, затем выполните: sudo pacman -U ./ФАЙЛ.pkg.tar.zst",
-                "Download and verify the Arch package from this release, then run: sudo pacman -U ./FILE.pkg.tar.zst"
+                "С подключённым репозиторием PAM Manager выполните sudo pacman -Syu. Без него установите проверенный пакет релиза через pacman -U.",
+                "With the PAM Manager repository enabled, run sudo pacman -Syu. Otherwise, install the verified release package with pacman -U."
             )),
             InstallSource::Dpkg => println!("{}", tr.choose(
-                "Скачайте и проверьте пакет Debian из этого релиза, затем выполните: sudo apt install ./ФАЙЛ.deb",
-                "Download and verify the Debian package from this release, then run: sudo apt install ./FILE.deb"
+                "С подключённым репозиторием PAM Manager выполните sudo apt update && sudo apt upgrade. Без него установите проверенный .deb из релиза.",
+                "With the PAM Manager repository enabled, run sudo apt update && sudo apt upgrade. Otherwise, install the verified .deb from the release."
             )),
             InstallSource::Cargo => println!("{}", tr.choose(
                 "Следуйте инструкции для вашей системы и уберите старый Cargo executable из PATH.",

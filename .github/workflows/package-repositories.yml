@@ -1,0 +1,114 @@
+name: Signed package repositories
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Linux packages and prerelease"]
+    types: [completed]
+  schedule:
+    - cron: '27 5 * * 1'
+
+permissions: {}
+
+concurrency:
+  group: pam-manager-package-pages
+  cancel-in-progress: false
+
+env:
+  ARCH_IMAGE: docker.io/library/archlinux@sha256:97119fd9e21219b02b3c14ba256c9d3c0d031d07fc26c836c41ed793beeb5b74
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'DenisGraffDenCorp/PAM-Manager' &&
+      github.ref == 'refs/heads/master' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.head_branch, 'v')))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify published packages and provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/repos/fetch-release.sh "$RUNNER_TEMP/verified"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-release-packages
+          path: ${{ runner.temp }}/verified/
+          if-no-files-found: error
+
+  sign:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    environment: package-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: verified-release-packages
+          path: verified
+      - name: Install repository tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils gnupg libarchive-tools
+      - name: Sign archive and indexes
+        shell: bash
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+          APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+          ARCH_SIGNING_KEY: ${{ secrets.ARCH_SIGNING_KEY }}
+          ARCH_SIGNING_PASSPHRASE: ${{ secrets.ARCH_SIGNING_PASSPHRASE }}
+        run: |
+          test -n "$APT_SIGNING_KEY" && test -n "$ARCH_SIGNING_KEY"
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          trap 'gpgconf --kill gpg-agent; rm -rf -- "$GNUPGHOME"' EXIT
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --import
+          printf '%s\n' "$ARCH_SIGNING_KEY" | gpg --batch --import
+          unset APT_SIGNING_KEY ARCH_SIGNING_KEY
+          bash scripts/repos/build.sh verified/*.deb verified/*.pkg.tar.zst \
+            "$RUNNER_TEMP/site" "$(cat verified/version.txt)"
+      - name: Test signed packages in disposable clients
+        run: bash scripts/repos/test-site.sh "$RUNNER_TEMP/site" "$(cat verified/version.txt)"
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+        id: pages
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: verified-release-packages
+          path: verified
+      - name: Verify public HTTPS endpoint and signatures
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.page_url }}
+        run: bash scripts/repos/verify-public.sh "$PAGES_URL" "$(cat verified/version.txt)"

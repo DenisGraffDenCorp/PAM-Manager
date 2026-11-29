@@ -1,0 +1,81 @@
+name: Package repository integration
+
+on:
+  pull_request:
+    paths: ['scripts/repos/**', 'packaging/keys/**', '.github/workflows/package-repo-test.yml', '.github/workflows/package-repositories.yml']
+  push:
+    branches: [master, 'codex/signed-repos']
+    paths: ['scripts/repos/**', 'packaging/keys/**', '.github/workflows/package-repo-test.yml', '.github/workflows/package-repositories.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  attestations: read
+
+env:
+  ARCH_IMAGE: docker.io/library/archlinux@sha256:97119fd9e21219b02b3c14ba256c9d3c0d031d07fc26c836c41ed793beeb5b74
+  BASELINE_COMMIT: 843961bb9162f36a866407e9758003f07b019331
+
+jobs:
+  native-package-managers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Obtain current signed-release inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/repos/fetch-release.sh "$RUNNER_TEMP/current"
+      - name: Build previous packages from the real 0.2.0 source
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/baseline" "$RUNNER_TEMP/previous"
+          git archive "$BASELINE_COMMIT" | tar -xf - -C "$RUNNER_TEMP/baseline"
+          common=(
+            --mount "type=bind,src=$RUNNER_TEMP/baseline,dst=/baseline"
+            --mount "type=bind,src=$RUNNER_TEMP/previous,dst=/out"
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/recipe,readonly"
+          )
+          docker run --rm --platform linux/amd64 "${common[@]}" \
+            docker.io/library/rust@sha256:3ddd9771c00ed2c214d75ba497ad28691ebeaf2279476068dd191cf39b4be033 bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends dpkg-dev libpam0g-dev musl-tools
+              rustup target add x86_64-unknown-linux-musl
+              useradd -m builder
+              chown -R builder:builder /baseline /out
+              export RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/home/builder/.cargo
+              runuser -u builder -- bash /recipe/scripts/debian/build.sh /baseline /out
+            '
+          docker run --rm --platform linux/amd64 "${common[@]}" "$ARCH_IMAGE" bash -euc '
+            pacman -Syu --noconfirm --needed rust rust-musl musl pam
+            useradd -m builder
+            chown -R builder:builder /baseline /out
+            runuser -u builder -- bash /recipe/scripts/arch/build.sh /baseline /out
+          '
+      - name: Verify installation and upgrade using disposable signing keys
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils gnupg libarchive-tools
+          tmp=$(mktemp -d)
+          export GNUPGHOME="$tmp/gpg"
+          mkdir -m700 "$GNUPGHOME"
+          trap 'gpgconf --kill gpg-agent; rm -rf -- "$tmp"' EXIT
+          mkdir -p "$tmp/recipe/packaging/keys" "$tmp/recipe/scripts"
+          cp -a scripts/repos "$tmp/recipe/scripts/"
+          for kind in apt arch; do
+            gpg --batch --pinentry-mode loopback --passphrase "test-$kind" \
+              --quick-generate-key "Disposable $kind key" rsa2048 sign 1d
+            fingerprint=$(gpg --batch --with-colons --list-keys "Disposable $kind key" | awk -F: '$1 == "fpr" {print $10; exit}')
+            gpg --batch --armor --export "$fingerprint" > "$tmp/recipe/packaging/keys/$kind.asc"
+            printf '%s\n' "$fingerprint" > "$tmp/recipe/packaging/keys/$kind.fingerprint"
+          done
+          export APT_SIGNING_PASSPHRASE=test-apt ARCH_SIGNING_PASSPHRASE=test-arch
+          tag=$(cat "$RUNNER_TEMP/current/version.txt")
+          bash "$tmp/recipe/scripts/repos/build.sh" "$RUNNER_TEMP/previous/"*.deb \
+            "$RUNNER_TEMP/previous/"*.pkg.tar.zst "$tmp/previous" v0.2.0
+          bash "$tmp/recipe/scripts/repos/build.sh" "$RUNNER_TEMP/current/"*.deb \
+            "$RUNNER_TEMP/current/"*.pkg.tar.zst "$tmp/current" "$tag"
+          bash "$tmp/recipe/scripts/repos/test-site.sh" "$tmp/current" "$tag" "$tmp/previous" v0.2.0
