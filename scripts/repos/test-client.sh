@@ -7,6 +7,9 @@ url=$2
 tag=$3
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+if [[ ${PUBLIC_REPO_TEST:-} == 1 ]]; then
+  [[ $url == https://denisgraffdencorp.github.io/PAM-Manager && -d /baseline && $tag != v0.2.0 ]]
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
@@ -79,7 +82,13 @@ Pin-Priority: -1
 EOF
     apt-get -q update -o APT::Update::Error-Mode=any
     snapshot > "$tmp/before"
-    apt-get -qy --no-install-recommends install pam-manager
+    if [[ ${PUBLIC_REPO_TEST:-} == 1 ]]; then
+      apt-get -qy --no-install-recommends install /baseline/*.deb
+      app v0.2.0
+      apt-get -qy upgrade
+    else
+      apt-get -qy --no-install-recommends install pam-manager
+    fi
     app "$tag"
     if [[ -n ${NEXT_REPO_TAG:-} ]]; then
       switch_snapshot
@@ -95,6 +104,13 @@ EOF
     [[ ! -e /usr/bin/pam-manager ]]
     snapshot > "$tmp/after"
     diff -u "$tmp/before" "$tmp/after"
+    if [[ ${PUBLIC_REPO_TEST:-} == 1 ]]; then
+      apt-get -qy --no-install-recommends install pam-manager
+      app "$tag"
+      apt-get -qy purge pam-manager
+      printf 'Public APT install and upgrade passed for %s\n' "$tag"
+      exit 0
+    fi
     sed -i "s|^URIs: .*|URIs: ${url%/live}/missing/apt|" /etc/apt/sources.list.d/pam-manager.sources
     expected_failure "$tmp/network" '404|does not have a Release|no longer has a Release' apt-get -q update -o APT::Update::Error-Mode=any
     if [[ ${CHECK_BAD_SIGNATURE:-} == 1 ]]; then
@@ -117,7 +133,13 @@ Server = $url/arch/\$arch
 EOF
     pacman -Sy --noconfirm
     snapshot > "$tmp/before"
-    pacman -S --noconfirm pam-manager
+    if [[ ${PUBLIC_REPO_TEST:-} == 1 ]]; then
+      pacman -U --noconfirm /baseline/*.pkg.tar.zst
+      app v0.2.0
+      pacman -Syu --noconfirm
+    else
+      pacman -S --noconfirm pam-manager
+    fi
     app "$tag"
     if [[ -n ${NEXT_REPO_TAG:-} ]]; then
       switch_snapshot
@@ -130,6 +152,13 @@ EOF
     [[ ! -e /usr/bin/pam-manager ]]
     snapshot > "$tmp/after"
     diff -u "$tmp/before" "$tmp/after"
+    if [[ ${PUBLIC_REPO_TEST:-} == 1 ]]; then
+      pacman -S --noconfirm pam-manager
+      app "$tag"
+      pacman -R --noconfirm pam-manager
+      printf 'Public Pacman install and upgrade passed for %s\n' "$tag"
+      exit 0
+    fi
     mkdir "$tmp/other-arch-db"
     cat > "$tmp/other-arch.conf" <<EOF
 [options]

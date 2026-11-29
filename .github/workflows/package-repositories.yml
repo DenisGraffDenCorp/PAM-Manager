@@ -22,6 +22,7 @@ jobs:
     if: >-
       github.repository == 'DenisGraffDenCorp/PAM-Manager' &&
       github.ref == 'refs/heads/master' &&
+      github.workflow_ref == 'DenisGraffdenCorp/PAM-Manager/.github/workflows/package-repositories.yml@refs/heads/master' &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&

@@ -7,6 +7,11 @@ on:
     branches: [master, 'codex/signed-repos']
     paths: ['scripts/repos/**', 'packaging/keys/**', '.github/workflows/package-repo-test.yml', '.github/workflows/package-repositories.yml']
   workflow_dispatch:
+    inputs:
+      verify_pages:
+        description: Verify installation and upgrade from the published GitHub Pages repository
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -91,3 +96,21 @@ jobs:
           chmod +x "$tmp/fixture-bin/curl"
           PAM_REPO_FIXTURE="$tmp/current" PATH="$tmp/fixture-bin:$PATH" \
             bash "$tmp/recipe/scripts/repos/verify-public.sh" https://denisgraffdencorp.github.io/PAM-Manager "$tag"
+      - name: Install and upgrade PAM Manager from public GitHub Pages
+        if: inputs.verify_pages && github.ref == 'refs/heads/master'
+        shell: bash
+        run: |
+          url=https://denisgraffdencorp.github.io/PAM-Manager
+          tag=$(cat "$RUNNER_TEMP/current/version.txt")
+          bash scripts/repos/verify-public.sh "$url" "$tag"
+          test_public() {
+            docker run --rm --platform linux/amd64 \
+              -e PAM_MANAGER_DISPOSABLE_REPO_TEST=1 -e PUBLIC_REPO_TEST=1 \
+              --mount "type=bind,src=$RUNNER_TEMP/previous,dst=/baseline,readonly" \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/packaging/keys,dst=/checks,readonly" \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/scripts/repos/test-client.sh,dst=/verify.sh,readonly" \
+              "$1" bash /verify.sh "$2" "$url" "$tag"
+          }
+          test_public docker.io/kalilinux/kali-rolling apt
+          test_public docker.io/library/debian:trixie-slim apt
+          test_public "$ARCH_IMAGE" arch
