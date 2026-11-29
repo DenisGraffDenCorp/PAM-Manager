@@ -134,7 +134,7 @@ jobs:
                 apt-get update
                 apt-get install -y --no-install-recommends ca-certificates curl libpam-modules systemd sudo openssh-server
                 # Slim images can exclude /usr/share/doc at dpkg extraction.
-                printf "%s\n" "path-include=/usr/share/doc/pam-manager" "path-include=/usr/share/doc/pam-manager/*" > /etc/dpkg/dpkg.cfg.d/99-pam-manager-smoke
+                printf "%s\n" "path-include=/usr/share/doc" "path-include=/usr/share/doc/pam-manager" "path-include=/usr/share/doc/pam-manager/*" > /etc/dpkg/dpkg.cfg.d/zz-pam-manager-smoke
                 cd /packages/release
                 sha256sum --strict --check SHA256SUMS.debian
                 bash /verify-package.sh /packages/previous/*.deb /packages/release/*.deb
