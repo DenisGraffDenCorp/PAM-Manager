@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "pam-manager"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 dependencies = [
  "chrono",
  "fs2",

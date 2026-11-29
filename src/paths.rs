@@ -6,12 +6,12 @@ pub const LEGACY_USB_HELPER: &str = "/usr/local/libexec/pam-manager-usb";
 pub const PACKAGED_USB_HELPER: &str = "/usr/lib/pam-manager/pam-manager-usb";
 pub const PACKAGED_PAM_PROBE: &str = "/usr/lib/pam-manager/pam-manager-pam-probe";
 
-pub const CLI_PATH: &str = if cfg!(feature = "arch-package") {
+pub const CLI_PATH: &str = if cfg!(feature = "system-package") {
     PACKAGED_CLI
 } else {
     LEGACY_CLI
 };
-pub const USB_HELPER_PATH: &str = if cfg!(feature = "arch-package") {
+pub const USB_HELPER_PATH: &str = if cfg!(feature = "system-package") {
     PACKAGED_USB_HELPER
 } else {
     LEGACY_USB_HELPER

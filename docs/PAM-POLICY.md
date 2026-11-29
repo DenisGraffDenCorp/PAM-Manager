@@ -1,12 +1,12 @@
 # PAM Policy Transactions — TEST SERVICE ONLY
 
-The Arch package supports applying policy to the isolated `pam-manager-test`
+The Arch and Debian packages supports applying policy to the isolated `pam-manager-test`
 service at `/etc/pam.d/pam-manager-test`. Preview, installation and ordinary menu
 navigation leave authentication configuration unchanged. The typed service parser
 rejects `sudo`, `login`, `su`, `common-*`, `system-auth` and display managers.
 
 The prior experimental `sshd` gate is scoped to `usbssh` and the Debian test VM.
-Arch builds reject SSH apply and confirmation. See the test setup below.
+Packaged builds reject SSH apply and confirmation. See the test setup below.
 
 ## Format / Формат
 
@@ -21,7 +21,7 @@ control = "required"
 Exactly one required USB primitive is accepted. Unknown fields, duplicate entries,
 other controls/modules, executables, arguments and paths fail parsing. UTF-8 TOML
 is limited to 16 KiB. The renderer supplies a fixed TEST SERVICE ONLY comment and
-a `pam_exec.so seteuid` entry. The Arch package renders
+a `pam_exec.so seteuid` entry. The Arch and Debian packages renders
 `/usr/lib/pam-manager/pam-manager-usb auth usb`. The Debian test setup renders
 `/usr/local/libexec/pam-manager-usb auth usb`. Both layouts recognize the original
 managed contents and backup hashes. Other existing PAM stacks are rejected.
@@ -125,7 +125,7 @@ backup is the recovery source.
 Validation checks trusted absolute probe, helper and module paths, including
 ownership, permissions, file type, link count and parent directories. Debian
 x86_64/aarch64 multiarch and Arch `/usr/lib/security/pam_exec.so` are supported.
-Debian uses `/usr/bin/pamtester`. The Arch package bundles a fixed non-interactive
+Debian uses `/usr/bin/pamtester`. The Arch and Debian packages bundles a fixed non-interactive
 `/usr/lib/pam-manager/pam-manager-pam-probe` linked to system libpam. The probe can
 authenticate only through `pam-manager-test` and refuses PAM conversations.
 The bounded probe subprocess gets an empty environment plus `LC_ALL=C`, closed

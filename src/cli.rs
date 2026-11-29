@@ -463,6 +463,7 @@ fn run_update(tr: Translator) -> Result<(), CliError> {
     );
     let source = match result.install_source {
         InstallSource::Pacman => "pacman",
+        InstallSource::Dpkg => "apt/dpkg",
         InstallSource::Cargo => "Cargo",
         InstallSource::Unmanaged => {
             tr.choose("самостоятельная установка", "unmanaged installation")
@@ -506,9 +507,13 @@ fn run_update(tr: Translator) -> Result<(), CliError> {
                 "Скачайте и проверьте пакет Arch из этого релиза, затем выполните: sudo pacman -U ./ФАЙЛ.pkg.tar.zst",
                 "Download and verify the Arch package from this release, then run: sudo pacman -U ./FILE.pkg.tar.zst"
             )),
+            InstallSource::Dpkg => println!("{}", tr.choose(
+                "Скачайте и проверьте пакет Debian из этого релиза, затем выполните: sudo apt install ./ФАЙЛ.deb",
+                "Download and verify the Debian package from this release, then run: sudo apt install ./FILE.deb"
+            )),
             InstallSource::Cargo => println!("{}", tr.choose(
-                "Следуйте инструкции релиза. На Arch используйте пакет pacman и уберите старый Cargo executable из PATH.",
-                "Follow the release instructions. On Arch, use the pacman package and remove the old Cargo executable from PATH."
+                "Следуйте инструкции для вашей системы и уберите старый Cargo executable из PATH.",
+                "Follow the instructions for your system and remove the old Cargo executable from PATH."
             )),
             InstallSource::Unmanaged => println!("{}", tr.choose(
                 "Для обновления следуйте инструкции релиза для вашей системы.",
@@ -752,8 +757,14 @@ fn status_view(
         })
         .collect::<Vec<_>>()
         .join("\n    ");
-    format!("{}\n{}\n\n{}\n  {:<30} {}\n\n{}\n  {:<30} {}\n  {:<30} {}\n\nPAM\n  {}\n    {}\n\n  {:<30} {}\n\nUSB\n  {:<30} {}",
-        tr.choose("Статус", "Status"), line(), tr.choose("Пользователи", "Users"), tr.choose("Обычные учётные записи", "Regular accounts"), analysis.status.regular_accounts,
+    let distribution = match analysis.distribution {
+        Distribution::Arch => "Arch Linux",
+        Distribution::Kali => "Kali Linux",
+        Distribution::Debian => "Debian",
+        Distribution::Unknown => tr.choose("Не определён", "Unknown"),
+    };
+    format!("{}\n{}\n{}: {}\n\n{}\n  {:<30} {}\n\n{}\n  {:<30} {}\n  {:<30} {}\n\nPAM\n  {}\n    {}\n\n  {:<30} {}\n\nUSB\n  {:<30} {}",
+        tr.choose("Статус", "Status"), line(), tr.choose("Дистрибутив", "Distribution"), distribution, tr.choose("Пользователи", "Users"), tr.choose("Обычные учётные записи", "Regular accounts"), analysis.status.regular_accounts,
         tr.choose("Вход", "Sign-in"), tr.choose("Точки входа", "Entry points"), analysis.status.entry_points, tr.choose("Пользователи с USB", "Users with USB"), analysis.status.users_with_usb,
         tr.choose("Модули проекта", "Project modules"), project, tr.choose("Ошибки", "Errors"), if errors == 0 { color.green("0") } else { color.red(errors.to_string()) },
         tr.choose("Доступные накопители", "Available storage devices"), storage_count.map(|value| value.to_string()).unwrap_or_else(|| "—".into()))

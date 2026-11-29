@@ -78,7 +78,7 @@ pub fn recovery_probe() -> Result<(), Error> {
 pub struct SshValidator;
 impl Validator for SshValidator {
     fn prerequisites(&self, user: &str) -> Result<(), Error> {
-        if cfg!(feature = "arch-package") {
+        if cfg!(feature = "system-package") {
             return Err(
                 "the experimental SSH USB gate is available only on the Debian test setup".into(),
             );

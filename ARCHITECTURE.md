@@ -152,7 +152,7 @@ The policy menu renders an immutable plan and passes its hashes to the
 transaction engine after explicit confirmation. The notification inbox reads a
 bounded suffix of the private log.
 
-Arch packages use /usr/bin and /usr/lib/pam-manager for packaged
+Arch and Debian packages use /usr/bin and /usr/lib/pam-manager for packaged
 executables. Package installation is independent from provisioning or
 activating PAM. Legacy Debian VM paths remain available for recovery. Update
 discovery is read-only and reports a release and the installation source.

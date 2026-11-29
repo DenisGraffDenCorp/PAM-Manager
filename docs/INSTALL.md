@@ -1,22 +1,56 @@
-# Установка PAM Manager на Arch Linux x86_64
+# Установка PAM Manager на Kali, Debian и Arch
 
-Пакет `pam-manager-0.3.0rc2-1-x86_64.pkg.tar.zst` содержит PAM Manager,
+Пакет `pam-manager-0.3.0rc3-1-x86_64.pkg.tar.zst` содержит PAM Manager,
 USB helper, клиент для изолированной проверки PAM, документацию и примеры.
 Пакет устанавливает команды в `/usr/bin` и helper в `/usr/lib/pam-manager`.
 Rust и Cargo нужны только при сборке из исходников.
 
-## Скачать, проверить и установить
+## Kali Rolling и Debian 13 amd64
+
+Скачайте .deb и SHA256SUMS из одного релиза GitHub, затем проверьте файл.
+
+~~~bash
+pkg=pam-manager_0.3.0~rc3-1_amd64.deb
+awk -v file="$pkg" '$2 == file {print}' SHA256SUMS | sha256sum --strict -c - &&
+  gh attestation verify "$pkg" --repo DenisGraffDenCorp/PAM-Manager \
+    --source-ref refs/tags/v0.3.0-rc.3 &&
+  sudo apt install "./$pkg"
+~~~
+
+Для установки уже проверенного файла используйте
+`sudo apt install ./pam-manager_0.3.0~rc3-1_amd64.deb`.
+
+Проверка на ноутбуке после установки:
+
+~~~bash
+dpkg-query -S /usr/bin/pam-manager
+/usr/bin/pam-manager --version
+/usr/bin/pam-manager status
+/usr/bin/pam-manager services
+/usr/bin/pam-manager --lang en
+~~~
+
+На физическом ноутбуке используйте информационные меню и
+`pam-manager events --json` в пределах выданных прав. Эксперименты с PAM
+и USB-токенами выполняйте в отдельной тестовой среде.
+
+Чтобы обновиться, скачайте и проверьте новый .deb и выполните
+`sudo apt install ./НОВЫЙ_ПАКЕТ.deb` поверх установленного. Для удаления
+выполните `sudo apt remove pam-manager`. Автоматическая доставка обновлений
+через `apt upgrade` потребовала бы отдельного APT-репозитория.
+
+## Arch Linux x86_64
 
 Откройте [GitHub Releases](https://github.com/DenisGraffDenCorp/PAM-Manager/releases)
 и скачайте пакет и `SHA256SUMS` из одного релиза. Для проверки GitHub
 attestation потребуется `gh` с авторизацией через `gh auth login`. В каталоге со скачанными файлами проверьте пакет:
 
 ```bash
-pkg=pam-manager-0.3.0rc2-1-x86_64.pkg.tar.zst
+pkg=pam-manager-0.3.0rc3-1-x86_64.pkg.tar.zst
 test "$(sha256sum -- "$pkg" | cut -d ' ' -f 1)" = "$(awk -v file="$pkg" '$2 == file {print $1}' SHA256SUMS)" &&
   gh attestation verify "$pkg" --repo DenisGraffDenCorp/PAM-Manager \
     --signer-workflow DenisGraffDenCorp/PAM-Manager/.github/workflows/arch-release.yml \
-    --source-ref refs/tags/v0.3.0-rc.2 &&
+    --source-ref refs/tags/v0.3.0-rc.3 &&
   sudo pacman -U -- "$pkg"
 ```
 
@@ -27,7 +61,7 @@ Attestation GitHub и проверка подписей pacman выполняю�
 Если вы проверили пакет заранее, для установки достаточно одной команды:
 
 ```bash
-sudo pacman -U ./pam-manager-0.3.0rc2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./pam-manager-0.3.0rc3-1-x86_64.pkg.tar.zst
 ```
 
 ```bash

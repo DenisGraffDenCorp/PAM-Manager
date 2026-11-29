@@ -1,9 +1,9 @@
-name: Arch package and prerelease
+name: Linux packages and prerelease
 
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [master, "codex/kali-package"]
     tags: ["v*-rc.*"]
   workflow_dispatch:
 
@@ -93,8 +93,59 @@ jobs:
           path: ${{ runner.temp }}/output/release/*
           if-no-files-found: error
 
+  build-debian:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build amd64 packages on Debian
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/deb-source" "$RUNNER_TEMP/deb-output"
+          git archive --format=tar.gz -o "$RUNNER_TEMP/deb-source/current.tar.gz" HEAD
+          git archive --format=tar.gz -o "$RUNNER_TEMP/deb-source/previous.tar.gz" "$BASELINE_COMMIT"
+          docker run --rm --platform linux/amd64 \
+            --mount "type=bind,src=$RUNNER_TEMP/deb-source,dst=/input,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/deb-output,dst=/packages" \
+            docker.io/library/rust:1.99-trixie bash -euo pipefail -c '
+              apt-get update
+              apt-get install -y --no-install-recommends dpkg-dev libpam0g-dev musl-tools
+              rustup target add x86_64-unknown-linux-musl
+              useradd -m builder
+              mkdir /build /baseline /packages/previous /packages/release
+              tar -xzf /input/current.tar.gz -C /build
+              tar -xzf /input/previous.tar.gz -C /baseline
+              chown -R builder:builder /build /baseline /packages/previous /packages/release
+              export RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/home/builder/.cargo
+              runuser -u builder -- bash /build/scripts/debian/build.sh /baseline /packages/previous
+              runuser -u builder -- bash /build/scripts/debian/build.sh /build /packages/release
+            '
+      - name: Install, upgrade and purge on Kali Rolling and Debian
+        shell: bash
+        run: |
+          for image in docker.io/kalilinux/kali-rolling docker.io/library/debian:trixie-slim; do
+            docker run --rm --platform linux/amd64 \
+              --env PAM_MANAGER_DISPOSABLE_DEBIAN=1 -e DEBIAN_FRONTEND=noninteractive \
+              --mount "type=bind,src=$RUNNER_TEMP/deb-output,dst=/packages,readonly" \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/scripts/debian/verify-package.sh,dst=/verify-package.sh,readonly" \
+              "$image" bash -euo pipefail -c '
+                apt-get update
+                apt-get install -y --no-install-recommends ca-certificates curl libpam-modules systemd sudo openssh-server
+                cd /packages/release
+                sha256sum --strict --check SHA256SUMS.debian
+                bash /verify-package.sh /packages/previous/*.deb /packages/release/*.deb
+              '
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debian-amd64
+          path: ${{ runner.temp }}/deb-output/release/*
+          if-no-files-found: error
+
   attest:
-    needs: build
+    needs: [build, build-debian]
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'DenisGraffDenCorp/PAM-Manager'
     runs-on: ubuntu-24.04
     permissions:
@@ -106,12 +157,20 @@ jobs:
         with:
           name: arch-x86_64
           path: release
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: debian-amd64
+          path: release
       - name: Verify checksums
         working-directory: release
-        run: sha256sum --strict --check SHA256SUMS
+        run: |
+          sha256sum --strict --check SHA256SUMS
+          sha256sum --strict --check SHA256SUMS.debian
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: release/pam-manager-*
+          subject-path: |
+            release/pam-manager-*
+            release/pam-manager_*.deb
           create-storage-record: false
 
   publish:
@@ -126,6 +185,10 @@ jobs:
         with:
           name: arch-x86_64
           path: release
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: debian-amd64
+          path: release
       - name: Verify provenance and publish as prerelease
         working-directory: release
         shell: bash
@@ -133,13 +196,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --strict --check SHA256SUMS
-          for artifact in pam-manager-*; do
+          sha256sum --strict --check SHA256SUMS.debian
+          cat SHA256SUMS.debian >> SHA256SUMS
+          for artifact in pam-manager-* pam-manager_*.deb; do
             gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/arch-release.yml" \
               --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
           done
           cat > notes.md <<'EOF'
-          Arch Linux x86_64 release candidate. Download the .pkg.tar.zst and install it with sudo pacman -U ./<package-file>. To upgrade, use the newer release package with the same command.
+          Release candidate for Kali Rolling, Debian 13 and Arch Linux on x86_64.
+          Install or upgrade on Kali/Debian with sudo apt install ./<package-file>.deb.
+          On Arch, use sudo pacman -U ./<package-file>.pkg.tar.zst.
 
           Verify SHA-256 against SHA256SUMS. To verify build provenance, use gh attestation verify <package-file> --repo DenisGraffDenCorp/PAM-Manager.
 
@@ -147,5 +214,5 @@ jobs:
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --prerelease --title "PAM Manager $GITHUB_REF_NAME" \
-            --notes-file notes.md SHA256SUMS pam-manager-*
+            --notes-file notes.md SHA256SUMS pam-manager-* pam-manager_*.deb
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

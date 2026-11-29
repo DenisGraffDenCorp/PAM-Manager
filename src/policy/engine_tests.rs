@@ -663,5 +663,5 @@ fn package_layout_and_old_managed_stack_are_compatible() {
     std::fs::write(f.path(), old).unwrap();
     let plan = f.plan();
     assert!(known_rendered_hash(plan.expected_hash()));
-    assert_eq!(plan.changes(), cfg!(feature = "arch-package"));
+    assert_eq!(plan.changes(), cfg!(feature = "system-package"));
 }

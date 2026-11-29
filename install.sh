@@ -216,6 +216,12 @@ install_pam_manager() {
             "A pacman package is installed. Download the new package from GitHub Releases to update."
         return 1
     fi
+    if [[ -x /usr/bin/dpkg-query ]] &&
+        [[ "$(/usr/bin/dpkg-query -W -f='${db:Status-Status}' pam-manager 2>/dev/null)" == installed ]]; then
+        say "Установлен пакет Debian. Скачайте новый .deb из GitHub Releases." \
+            "A Debian package is installed. Download the new .deb from GitHub Releases."
+        return 1
+    fi
     install_dependencies || return 1
     if local_source_available; then
         say "Установка из текущего source checkout..." \

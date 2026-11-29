@@ -16,7 +16,7 @@ smoke test на реальном Kali laptop выполняется отдель
 ## Интерфейс
 
 ```text
-PAM Manager 0.3.0-rc.2
+PAM Manager 0.3.0-rc.3
 ────────────────────────────────────────
 
   1  Статус
@@ -117,16 +117,17 @@ queries и enrichment через `udevadm info` и `blkid`.
 
 ## Установка и обновление
 
-Для Arch Linux x86_64 скачайте пакет и `SHA256SUMS` из
+Для Kali Rolling и Debian 13 (amd64) доступен пакет .deb. Для Arch Linux x86_64
+доступен пакет .pkg.tar.zst. Скачайте свой пакет и `SHA256SUMS` из
 [GitHub Releases](https://github.com/DenisGraffDenCorp/PAM-Manager/releases).
 Проверка происхождения, установка, обновление, удаление и переход с Cargo
 описаны в [руководстве по установке](docs/INSTALL.md).
 
 `pam-manager update` проверяет релизы и показывает инструкцию для текущего
-способа установки. На Arch новый локальный пакет обновляется через `pacman -U`.
+способа установки. На Kali и Debian используйте `apt install ./ФАЙЛ.deb`. На Arch новый локальный пакет обновляется через `pacman -U`.
 
 Для разработки на Debian, Kali или Arch доступна явная пользовательская сборка
-из checkout через `./install.sh`. Пакет Arch не требует Rust или Cargo.
+из checkout через `./install.sh`. Готовые пакеты не требуют Rust или Cargo.
 
 ## PAM semantics
 

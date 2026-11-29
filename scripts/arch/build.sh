@@ -39,7 +39,7 @@ fi
 mkdir "$work/input"
 cp -- "$source_dir"/{Cargo.toml,Cargo.lock,README.md,ARCHITECTURE.md} "$work/input/"
 cp -- "$license_file" "$work/input/LICENSE"
-cp -- "$root/packaging/arch/pam-probe.c" "$work/input/"
+cp -- "$root/packaging/pam-probe.c" "$work/input/"
 cp -r -- "$source_dir"/{src,docs,examples} "$work/input/"
 # Windows source archives may mark directories as read-only.
 find "$work/input" -type d -exec chmod u+rwx {} +

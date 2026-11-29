@@ -13,12 +13,12 @@ const LEGACY_DESIRED: &str = "# PAM Manager: TEST SERVICE ONLY; managed USB auth
 const PACKAGED_STACK: &str =
     "auth required pam_exec.so seteuid /usr/lib/pam-manager/pam-manager-usb auth usb\n";
 const PACKAGED_DESIRED: &str = "# PAM Manager: TEST SERVICE ONLY; managed USB authentication\nauth required pam_exec.so seteuid /usr/lib/pam-manager/pam-manager-usb auth usb\n";
-pub const STACK: &str = if cfg!(feature = "arch-package") {
+pub const STACK: &str = if cfg!(feature = "system-package") {
     PACKAGED_STACK
 } else {
     LEGACY_STACK
 };
-pub const DESIRED: &str = if cfg!(feature = "arch-package") {
+pub const DESIRED: &str = if cfg!(feature = "system-package") {
     PACKAGED_DESIRED
 } else {
     LEGACY_DESIRED

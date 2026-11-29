@@ -17,6 +17,7 @@ const RELEASE_RESPONSE_LIMIT: usize = 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InstallSource {
     Pacman,
+    Dpkg,
     Cargo,
     Unmanaged,
 }
@@ -226,6 +227,27 @@ fn pacman_owns(executable: &Path) -> bool {
         .is_ok_and(|out| out.success && !out.stdout.is_empty())
 }
 
+fn dpkg_owns(executable: &Path) -> bool {
+    const DPKG_QUERY: &str = "/usr/bin/dpkg-query";
+    if executable != Path::new(crate::paths::PACKAGED_CLI) || !trusted_system_command(DPKG_QUERY) {
+        return false;
+    }
+    let args = [
+        OsString::from("--search"),
+        OsString::from("--"),
+        executable.as_os_str().to_os_string(),
+    ];
+    privileged_process(DPKG_QUERY, &args, Duration::from_secs(5))
+        .is_ok_and(|out| out.success && dpkg_owner_matches(&out.stdout))
+}
+
+fn dpkg_owner_matches(output: &[u8]) -> bool {
+    matches!(
+        output,
+        b"pam-manager: /usr/bin/pam-manager\n" | b"pam-manager:amd64: /usr/bin/pam-manager\n"
+    )
+}
+
 fn cargo_owns(executable: &Path, root: &Path) -> bool {
     if std::fs::canonicalize(root.join("bin/pam-manager"))
         .ok()
@@ -269,6 +291,9 @@ fn cargo_owns(executable: &Path, root: &Path) -> bool {
 fn install_source(executable: &Path) -> InstallSource {
     if pacman_owns(executable) {
         return InstallSource::Pacman;
+    }
+    if dpkg_owns(executable) {
+        return InstallSource::Dpkg;
     }
     // Cargo installations in a custom --root also place metadata next to bin/.
     let cargo_root = executable.parent().and_then(Path::parent);
@@ -334,6 +359,15 @@ pub fn check_update() -> Result<UpdateStatus, UpdateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_only_dpkg_package_owner() {
+        assert!(dpkg_owner_matches(b"pam-manager: /usr/bin/pam-manager\n"));
+        assert!(dpkg_owner_matches(
+            b"pam-manager:amd64: /usr/bin/pam-manager\n"
+        ));
+        assert!(!dpkg_owner_matches(b"other: /usr/bin/pam-manager\n"));
+    }
 
     const RELEASES: &[u8] = br#"[
         {"tag_name":"v2.0.0-rc.2","draft":false,"prerelease":true},

@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Run only in disposable Kali/Debian roots provisioned by CI.
+set -euo pipefail
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+[[ ${PAM_MANAGER_DISPOSABLE_DEBIAN:-} == 1 && $EUID == 0 && $# == 2 ]]
+[[ $(dpkg --print-architecture) == amd64 ]]
+! command -v cargo
+! command -v rustc
+old=$(realpath -- "$1")
+new=$(realpath -- "$2")
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
+export NO_COLOR=1 COLUMNS=42
+chmod 0755 "$tmp"
+mkdir -m 0755 "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
+mkdir -m 0700 "$XDG_CONFIG_HOME/pam-manager" "$XDG_STATE_HOME/pam-manager"
+printf 'language=en\n' > "$XDG_CONFIG_HOME/pam-manager/config"
+printf 'retained user data\n' > "$XDG_STATE_HOME/pam-manager/retained"
+snapshot() {
+  local path
+  for path in /etc/pam.d /etc/pam.conf /etc/security /etc/ssh /etc/sudoers /etc/sudoers.d \
+    /etc/passwd /etc/group /etc/shadow /etc/gshadow /etc/pam-manager /var/lib/pam-manager \
+    "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"; do
+    if [[ -e $path ]]; then
+      tar --sort=name --format=gnu -cf - -C / "${path#/}" | sha256sum
+    else
+      printf 'absent %s\n' "$path"
+    fi
+  done
+}
+for package in "$old" "$new"; do
+  [[ $(dpkg-deb -f "$package" Package) == pam-manager ]]
+  [[ $(dpkg-deb -f "$package" Architecture) == amd64 ]]
+  mkdir "$tmp/control"
+  dpkg-deb -e "$package" "$tmp/control"
+  [[ $(find "$tmp/control" -mindepth 1 -printf '%P\n') == control ]]
+  rm -- "$tmp/control/control"
+  rmdir "$tmp/control"
+  listing=$(dpkg-deb --fsys-tarfile "$package" | tar -tf -)
+  while IFS= read -r path; do
+    case "$path" in
+      ./|./usr/|./usr/bin/|./usr/lib/|./usr/share/|./usr/share/doc/|\
+      ./usr/bin/pam-manager|./usr/lib/pam-manager/|./usr/lib/pam-manager/pam-manager-usb|\
+      ./usr/lib/pam-manager/pam-manager-pam-probe|./usr/share/doc/pam-manager/*) ;;
+      *) printf 'Unexpected package entry: %s\n' "$path" >&2; exit 1 ;;
+    esac
+  done <<<"$listing"
+done
+dpkg --compare-versions "$(dpkg-deb -f "$old" Version)" lt "$(dpkg-deb -f "$new" Version)"
+snapshot > "$tmp/before"
+apt-get install -y --no-install-recommends "$old"
+[[ $(/usr/bin/pam-manager --version) == "pam-manager 0.2.0" ]]
+snapshot | cmp - "$tmp/before"
+apt-get install -y --no-install-recommends "$new"
+version=$(dpkg-deb -f "$new" Version)
+[[ $(dpkg-query -W -f='${Version}' pam-manager) == "$version" ]]
+[[ $(dpkg-query -S /usr/bin/pam-manager) == 'pam-manager: /usr/bin/pam-manager' ]]
+for helper in pam-manager-usb pam-manager-pam-probe; do
+  [[ $(stat -c '%a %u %g' "/usr/lib/pam-manager/$helper") == '755 0 0' ]]
+  dpkg-query -S "/usr/lib/pam-manager/$helper"
+done
+cmp /usr/bin/pam-manager /usr/lib/pam-manager/pam-manager-usb
+dpkg-deb --fsys-tarfile "$new" | tar -xOf - ./usr/bin/pam-manager | cmp - /usr/bin/pam-manager
+[[ $(/usr/bin/pam-manager --version) == "pam-manager $(sed -e 's/~rc/-rc./' -e 's/-1$//' <<<"$version")" ]]
+for command in status users access services modules usb; do
+  runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color "$command" > "$tmp/$command"
+  [[ -s "$tmp/$command" ]]
+done
+grep -qi "$(. /etc/os-release; printf '%s' "$ID")" "$tmp/status"
+for service in common-auth common-account common-session sshd sudo; do
+  runuser -u nobody -- /usr/bin/pam-manager --lang en service "$service" > "$tmp/service"
+  grep -q "$service" "$tmp/service"
+done
+grep -q pam_unix.so "$tmp/modules"
+printf '8\nb\n9\nb\n5\n4\nb\nb\nq\n' |
+  runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color > "$tmp/menu"
+grep -q 'Live events' "$tmp/menu"
+grep -q 'USB tokens' "$tmp/menu"
+grep -q 'Manage PAM policy' "$tmp/menu"
+runuser -u nobody -- /usr/bin/pam-manager --lang en rules validate /usr/share/doc/pam-manager/examples/rules.toml
+runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color events --json > "$tmp/events"
+grep -q '"events":' "$tmp/events"
+install -d -m0700 -o nobody "$tmp/inbox"
+printf '%s' '{"rule_id":"package-smoke","event_type":"authentication_success","result":"success"}' |
+  runuser -u nobody -- env XDG_STATE_HOME="$tmp/inbox" /usr/bin/pam-manager notify receive |
+  grep -x received
+grep -q '"rule_id":"package-smoke"' "$tmp/inbox/pam-manager/notifications.jsonl"
+# Installing the package does not create an isolated PAM service.
+probe_status=0
+/usr/lib/pam-manager/pam-manager-pam-probe nobody || probe_status=$?
+[[ $probe_status == 2 ]]
+runuser -u nobody -- /usr/bin/pam-manager --lang en update | tee "$tmp/update"
+grep -q 'Installed via: apt/dpkg' "$tmp/update"
+snapshot | cmp - "$tmp/before"
+apt-get install -y --reinstall --no-install-recommends "$new"
+snapshot | cmp - "$tmp/before"
+apt-get purge -y pam-manager
+[[ ! -e /usr/bin/pam-manager && ! -e /usr/lib/pam-manager/pam-manager-usb ]]
+[[ ! -e /usr/lib/pam-manager/pam-manager-pam-probe ]]
+snapshot | cmp - "$tmp/before"
+echo 'Install, upgrade, reinstall and purge verified. Security files and user data retained.'

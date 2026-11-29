@@ -160,7 +160,7 @@ pub(crate) fn trusted_executable(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 fn probe_executable() -> &'static str {
-    if cfg!(feature = "arch-package") {
+    if cfg!(feature = "system-package") {
         paths::PACKAGED_PAM_PROBE
     } else {
         "/usr/bin/pamtester"
@@ -170,7 +170,7 @@ fn probe(user: &str) -> Result<bool, Error> {
     let executable = probe_executable();
     trusted_executable(Path::new(executable))?;
     let mut command = Command::new(executable);
-    if cfg!(feature = "arch-package") {
+    if cfg!(feature = "system-package") {
         command.arg(user);
     } else {
         command.args(["pam-manager-test", user, "authenticate"]);
