@@ -109,7 +109,7 @@ jobs:
           docker run --rm --platform linux/amd64 \
             --mount "type=bind,src=$RUNNER_TEMP/deb-source,dst=/input,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/deb-output,dst=/packages" \
-            docker.io/library/rust:1.99-trixie bash -euo pipefail -c '
+            docker.io/library/rust@sha256:3ddd9771c00ed2c214d75ba497ad28691ebeaf2279476068dd191cf39b4be033 bash -euo pipefail -c '
               apt-get update
               apt-get install -y --no-install-recommends dpkg-dev libpam0g-dev musl-tools
               rustup target add x86_64-unknown-linux-musl
@@ -133,6 +133,8 @@ jobs:
               "$image" bash -euo pipefail -c '
                 apt-get update
                 apt-get install -y --no-install-recommends ca-certificates curl libpam-modules systemd sudo openssh-server
+                # Slim images can exclude /usr/share/doc at dpkg extraction.
+                printf "%s\n" "path-include=/usr/share/doc/pam-manager" "path-include=/usr/share/doc/pam-manager/*" > /etc/dpkg/dpkg.cfg.d/99-pam-manager-smoke
                 cd /packages/release
                 sha256sum --strict --check SHA256SUMS.debian
                 bash /verify-package.sh /packages/previous/*.deb /packages/release/*.deb

@@ -62,6 +62,9 @@ Description: Linux PAM inspection, authentication events and scoped policy tools
  Examine Linux sign-in configuration and activity. USB and isolated PAM
  policy operations require explicit administrator action.
 EOF
-deb="pam-manager_${debversion}_amd64.deb"
+# Keep the release asset name URL-safe. The control version retains Debian's
+# tilde ordering, so an eventual stable 0.3.0 is newer than the candidates.
+asset_version=$(sed 's/~//' <<<"$debversion")
+deb="pam-manager_${asset_version}_amd64.deb"
 dpkg-deb --root-owner-group --build "$stage" "$output/$deb"
 (cd "$output" && sha256sum "$deb" > SHA256SUMS.debian)

@@ -10,7 +10,7 @@ Rust и Cargo нужны только при сборке из исходник�
 Скачайте .deb и SHA256SUMS из одного релиза GitHub, затем проверьте файл.
 
 ~~~bash
-pkg=pam-manager_0.3.0~rc3-1_amd64.deb
+pkg=pam-manager_0.3.0rc3-1_amd64.deb
 awk -v file="$pkg" '$2 == file {print}' SHA256SUMS | sha256sum --strict -c - &&
   gh attestation verify "$pkg" --repo DenisGraffDenCorp/PAM-Manager \
     --source-ref refs/tags/v0.3.0-rc.3 &&
@@ -18,7 +18,7 @@ awk -v file="$pkg" '$2 == file {print}' SHA256SUMS | sha256sum --strict -c - &&
 ~~~
 
 Для установки уже проверенного файла используйте
-`sudo apt install ./pam-manager_0.3.0~rc3-1_amd64.deb`.
+`sudo apt install ./pam-manager_0.3.0rc3-1_amd64.deb`.
 
 Проверка на ноутбуке после установки:
 

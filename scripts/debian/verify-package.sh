@@ -9,7 +9,9 @@ export LC_ALL=C DEBIAN_FRONTEND=noninteractive
 old=$(realpath -- "$1")
 new=$(realpath -- "$2")
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+policy_dir=$(mktemp -d /root/pam-package-test.XXXXXX)
+trap 'rm -rf -- "$tmp" "$policy_dir"' EXIT
+trap 'printf "Debian package smoke failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
 export NO_COLOR=1 COLUMNS=42
 chmod 0755 "$tmp"
@@ -73,6 +75,16 @@ for service in common-auth common-account common-session sshd sudo; do
   grep -q "$service" "$tmp/service"
 done
 grep -q pam_unix.so "$tmp/modules"
+# Inspect a real display manager PAM file from the distribution without installing
+# or starting its graphical stack.
+(
+  cd "$tmp"
+  apt-get download lightdm
+  dpkg-deb -x ./lightdm_*.deb "$tmp/display"
+)
+install -m644 /etc/passwd /etc/group "$tmp/display/etc/"
+runuser -u nobody -- /usr/bin/pam-manager --root "$tmp/display" --lang en service lightdm > "$tmp/lightdm"
+grep -q lightdm "$tmp/lightdm"
 printf '8\nb\n9\nb\n5\n4\nb\nb\nq\n' |
   runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color > "$tmp/menu"
 grep -q 'Live events' "$tmp/menu"
@@ -90,6 +102,10 @@ grep -q '"rule_id":"package-smoke"' "$tmp/inbox/pam-manager/notifications.jsonl"
 probe_status=0
 /usr/lib/pam-manager/pam-manager-pam-probe nobody || probe_status=$?
 [[ $probe_status == 2 ]]
+install -m600 /usr/share/doc/pam-manager/examples/pam-manager-test-policy.toml "$policy_dir/test.toml"
+/usr/bin/pam-manager --lang en pam plan --policy "$policy_dir/test.toml" --json > "$tmp/plan"
+grep -q '/usr/lib/pam-manager/pam-manager-usb' "$tmp/plan"
+[[ ! -e /etc/pam.d/pam-manager-test ]]
 runuser -u nobody -- /usr/bin/pam-manager --lang en update | tee "$tmp/update"
 grep -q 'Installed via: apt/dpkg' "$tmp/update"
 snapshot | cmp - "$tmp/before"
