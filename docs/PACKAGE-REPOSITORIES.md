@@ -4,11 +4,9 @@
 используют метаданные обычного APT или Pacman репозитория. Ручная загрузка
 пакетов нужна только при установке напрямую из GitHub Releases.
 
-Используйте команды ниже после успешного deployment **Signed package
-repositories**. Подставьте в BASE выбранный URL из результата Pages deployment
-без завершающего слэша. URL должен быть HTTPS на denisgraffdencorp.github.io,
-с путём /PAM-Manager. GitHub Releases хранит предыдущие версии. Pages хранит
-текущий снимок preview для amd64/x86_64.
+Используйте команды ниже после успешного развёртывания **Signed package
+repositories**. GitHub Releases хранит предыдущие версии. GitHub Pages
+хранит текущий снимок preview для amd64/x86_64.
 
 ## Kali Rolling и Debian 13 amd64
 
@@ -19,8 +17,7 @@ APT preferences разрешают брать с хоста Pages только p
 ~~~bash
 (
 set -eu
-BASE='URL_ИЗ_PAGES_DEPLOYMENT'
-case "$BASE" in https://denisgraffdencorp.github.io/PAM-Manager) ;; *) exit 1 ;; esac
+BASE='https://denisgraffdencorp.github.io/PAM-Manager'
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 curl --proto '=https' -fsSL "$BASE/keys/apt.asc" -o "$work/apt.asc"
@@ -73,8 +70,7 @@ sudo apt update && sudo apt upgrade
 ~~~bash
 (
 set -eu
-BASE='URL_ИЗ_PAGES_DEPLOYMENT'
-case "$BASE" in https://denisgraffdencorp.github.io/PAM-Manager) ;; *) exit 1 ;; esac
+BASE='https://denisgraffdencorp.github.io/PAM-Manager'
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 curl --proto '=https' -fsSL "$BASE/keys/arch.asc" -o "$work/arch.asc"
@@ -120,14 +116,17 @@ fingerprint.
 package-signing, ограниченная веткой master. В этой среде задаются
 APT_SIGNING_KEY, APT_SIGNING_PASSPHRASE, ARCH_SIGNING_KEY и
 ARCH_SIGNING_PASSPHRASE. Используйте только закрытые ключи, соответствующие
-зафиксированным публичным ключам. Ключи не нужны Docker-контейнерам.
+зафиксированным публичным ключам. GitHub запрашивает подтверждение владельца
+перед каждой подписью. Подтверждайте только шаг sign из проверенного
+.github/workflows/package-repositories.yml на master. Закрытые ключи
+используются на runner до запуска тестовых контейнеров.
 
 После включения запустите Signed package repositories с master для первого
 развёртывания. После успешного release workflow на теге публикация запускается
 через workflow_run. Она сверяет хеши и provenance уже собранных release
 пакетов, проверяет подписи и устанавливает пакеты в контейнерах, затем
 развёртывает Pages. Еженедельный запуск обновляет подписанный APT Release.
-Valid-Until равен 30 дням. Не отключайте эту проверку при ошибке обновления.
+Подтверждайте еженедельный запуск вовремя: Valid-Until равен 30 дням. Не отключайте эту проверку при ошибке обновления.
 
 Пакетные репозитории не создают PAM или SSH-конфигурации и не включают
 аутентификацию по USB. При миграции с ручной установки проверьте
