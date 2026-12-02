@@ -24,8 +24,8 @@ jobs:
           cp target/release/pam-manager "$RUNNER_TEMP/pam-manager-candidate"
           mkdir "$RUNNER_TEMP/pam-manager-baseline"
           git archive 8b13ae0 | tar -xf - -C "$RUNNER_TEMP/pam-manager-baseline"
-          cargo build --release --locked --manifest-path "$RUNNER_TEMP/pam-manager-baseline/Cargo.toml" --target-dir "$GITHUB_WORKSPACE/target"
-          sudo python3 scripts/vm/Measure-PamMenu.py "$GITHUB_WORKSPACE/target/release/pam-manager" "$RUNNER_TEMP/pam-manager-candidate"
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/pam-manager-baseline/Cargo.toml" --target-dir "$RUNNER_TEMP/pam-manager-baseline-target"
+          sudo python3 scripts/vm/Measure-PamMenu.py "$RUNNER_TEMP/pam-manager-baseline-target/release/pam-manager" "$RUNNER_TEMP/pam-manager-candidate"
       - name: Build packaged-layout binary for isolated PAM tests
         run: |
           cargo build --release --locked --features system-package,policy-test-hooks

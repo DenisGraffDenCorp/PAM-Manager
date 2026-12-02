@@ -72,6 +72,13 @@ def measure(binary):
 
 
 if __name__ == "__main__":
-    baseline, candidate = [measure(path) for path in sys.argv[1:]]
+    previous, current = sys.argv[1:]
+    for binary, expected in [(previous, False), (current, True)]:
+        screen = subprocess.check_output(
+            [binary, "--lang", "en", "--no-color"], input="1\n0\n0\n", text=True
+        )
+        if ("Create pam-manager-local-account" in screen) != expected:
+            raise RuntimeError(f"Incorrect version at {binary}")
+    baseline, candidate = measure(previous), measure(current)
     for action, old in baseline.items():
         print(f"UI median {action}: {old:.3f} ms -> {candidate[action]:.3f} ms")
