@@ -106,7 +106,7 @@ try:
     payload = json.dumps({"rule_id": "inbox-verification", "event_type": "authentication_success", "result": "success"})
     assert run(f"{environment} {BINARY} notify receive", payload)[0].strip() == "received"
     menu("5\n6\n2\n0\n0\n0\n0\n", ["inbox-", "Success"])
-    menu("4\n2\n1\n0\n0\n0\n0\n", ["This action requires root."])
+    menu("4\n2\n1\n0\n0\n0\n0\n", ["sudo pam-manager usb list"])
     menu("4\n2\n1\n0\n3\n/mnt/unused-menu-test\npamtest\nno\n4\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nno\n0\n0\n0\n", ["Action canceled.", "List tokens"], root=True)
     menu("4\n2\n2\n/mnt/unused-menu-test\npamtest\n0\n0\n0\n0\n", ["No token is enrolled at this path."], root=True)
     services = run(f"{environment} {BINARY} --lang en services")[0].splitlines()

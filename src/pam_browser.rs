@@ -5,13 +5,14 @@ use crate::{
 };
 use pam_manager::{
     locale::Translator,
-    model::PamStackEntry,
+    model::{PamStackEntry, PamStackKind},
     modules::discover_module_files,
     paths::SystemRoot,
-    services::{read_service_file, service_names, trace_service, ServiceFile},
+    policy::Service,
+    services::{include_directive, read_service_file, service_names, trace_service, ServiceFile},
     ReadError,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 fn visible(value: &str) -> String {
     let mut output = String::new();
@@ -60,12 +61,19 @@ pub fn list_services(root: &SystemRoot, tr: Translator) -> Result<(), CliError> 
     Ok(())
 }
 
+type ServiceFiles = BTreeMap<String, Result<ServiceFile, ReadError>>;
+
 fn describe_service(
     root: &SystemRoot,
     name: &str,
     tr: Translator,
+    files: &mut ServiceFiles,
 ) -> Result<Vec<String>, CliError> {
-    let file = read_service_file(root, name).map_err(|error| read_error(tr, error))?;
+    let file = files
+        .entry(name.into())
+        .or_insert_with(|| read_service_file(root, name))
+        .as_ref()
+        .map_err(|error| CliError::new(tr.language(), visible(&error.to_string())))?;
     println!(
         "{}  {}",
         visible(name),
@@ -85,7 +93,6 @@ fn describe_service(
             )
         );
     }
-    let mut files = BTreeMap::from([(name.into(), Ok(file))]);
     let trace = trace_service(name, |target| {
         files
             .entry(target.to_owned())
@@ -94,10 +101,15 @@ fn describe_service(
             .ok()
             .map(|file| file.entries.clone())
     });
+    let targets: BTreeSet<_> = trace
+        .links
+        .iter()
+        .map(|link| link.target.as_str())
+        .collect();
     if !trace.links.is_empty() {
         println!("\n{}", tr.choose("Связи", "Includes"));
         let mut lines = BTreeSet::new();
-        for link in trace.links {
+        for link in &trace.links {
             let scope = link.scope.map_or("", crate::cli::group);
             lines.insert(format!(
                 "  {}:{}  {} {} → {}",
@@ -111,8 +123,8 @@ fn describe_service(
         for line in lines {
             println!("{line}");
         }
-        for (target, result) in &files {
-            if let Err(error) = result {
+        for target in &targets {
+            if let Some(Err(error)) = files.get(*target) {
                 println!("  {}  {}", visible(target), visible(&error.to_string()));
             }
         }
@@ -134,73 +146,128 @@ fn describe_service(
             );
         }
     }
-    Ok(files
+    Ok(targets
         .into_iter()
-        .filter_map(|(target, result)| (target != name && result.is_ok()).then_some(target))
+        .filter(|target| *target != name && files.get(*target).is_some_and(Result::is_ok))
+        .map(str::to_owned)
         .collect())
 }
 
 pub fn service(root: &SystemRoot, name: &str, tr: Translator) -> Result<(), CliError> {
-    describe_service(root, name, tr).map(|_| ())
+    describe_service(root, name, tr, &mut BTreeMap::new()).map(|_| ())
+}
+
+fn managed_service(name: &str) -> Option<Service> {
+    [Service::Test, Service::LocalAccount]
+        .into_iter()
+        .find(|service| service.name() == name)
+}
+
+fn manage(service: Service, tr: Translator, color: Color) -> Result<(), CliError> {
+    let menu = Menu { tr, color };
+    match service {
+        Service::Test => menu.test_policy(),
+        Service::LocalAccount => menu.local_account_policy(),
+        Service::Sshd => unreachable!("SSH is outside the service browser's managed actions"),
+    }
 }
 
 fn browse_service(
     root: &SystemRoot,
-    mut name: String,
+    name: String,
     tr: Translator,
     color: Color,
-) -> Result<(), CliError> {
-    loop {
-        let related = match describe_service(root, &name, tr) {
+) -> Result<bool, CliError> {
+    let mut history = vec![name];
+    let mut files = BTreeMap::new();
+    let mut managed = false;
+    while let Some(name) = history.last() {
+        let related = match describe_service(root, name, tr, &mut files) {
             Ok(related) => related,
             Err(error) => {
                 println!("{error}");
-                return Ok(());
+                history.pop();
+                continue;
             }
         };
-        let editable = root.is_real_system() && name == "pam-manager-test";
+        let editable = root
+            .is_real_system()
+            .then(|| managed_service(name))
+            .flatten();
         let mut items: Vec<_> = related.iter().map(|name| visible(name)).collect();
-        if editable {
+        if let Some(service) = editable {
             items.push(
-                tr.choose("Действия с тестовым стеком", "Test stack actions")
-                    .into(),
+                if service == Service::Test {
+                    tr.choose("Действия с тестовым стеком", "Test stack actions")
+                } else {
+                    tr.choose(
+                        "Действия с проверкой учётных записей",
+                        "Local account check actions",
+                    )
+                }
+                .into(),
             );
         } else {
-            println!("{}", tr.choose("Просмотр файла", "Read-only service view"));
+            println!(
+                "{}",
+                tr.choose(
+                    "Просмотр файла. Изменение из этого меню недоступно.",
+                    "Read-only service view. Changes are unavailable from this menu."
+                )
+            );
         }
         println!();
         match select(tr, &items, tr.choose("Открыть: ", "Open: "))? {
-            Some(index) if editable && index == related.len() => {
-                Menu { tr, color }.test_policy()?;
+            Some(index) if index == related.len() => {
+                if let Some(service) = editable {
+                    manage(service, tr, color)?;
+                    files.clear();
+                    managed = true;
+                }
             }
-            Some(index) => name.clone_from(&related[index]),
-            None => return Ok(()),
+            Some(index) => history.push(related[index].clone()),
+            None => {
+                history.pop();
+            }
         }
     }
+    Ok(managed)
 }
 
 pub fn services_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(), CliError> {
     loop {
-        let mut names = service_names(root).map_err(|error| read_error(tr, error))?;
+        let names = service_names(root).map_err(|error| read_error(tr, error))?;
         let mut items: Vec<_> = names.iter().map(|name| visible(name)).collect();
-        let create = root.is_real_system() && !names.iter().any(|name| name == "pam-manager-test");
-        if create {
-            items.push(
-                tr.choose("Настроить pam-manager-test", "Set up pam-manager-test")
-                    .into(),
-            );
+        let mut create = Vec::new();
+        if root.is_real_system() {
+            for (service, label) in [
+                (
+                    Service::Test,
+                    tr.choose("Настроить pam-manager-test", "Set up pam-manager-test"),
+                ),
+                (
+                    Service::LocalAccount,
+                    tr.choose(
+                        "Создать pam-manager-local-account",
+                        "Create pam-manager-local-account",
+                    ),
+                ),
+            ] {
+                if !names.iter().any(|name| name == service.name()) {
+                    items.push(label.into());
+                    create.push(service);
+                }
+            }
         }
         println!("\n/etc/pam.d");
         match select(tr, &items, tr.choose("Сервис: ", "Service: "))? {
-            Some(index) if create && index == names.len() => Menu { tr, color }.test_policy()?,
-            Some(index) => browse_service(root, names.swap_remove(index), tr, color)?,
+            Some(index) if index >= names.len() => manage(create[index - names.len()], tr, color)?,
+            Some(index) => {
+                browse_service(root, names[index].clone(), tr, color)?;
+            }
             None => return Ok(()),
         }
     }
-}
-
-fn matches_module(entry: &PamStackEntry, name: &str) -> bool {
-    entry.module.rsplit('/').next() == Some(name)
 }
 
 fn module_paths(
@@ -226,32 +293,74 @@ pub fn list_modules(root: &SystemRoot, tr: Translator) -> Result<(), CliError> {
     Ok(())
 }
 
-fn describe_module(
-    name: &str,
-    paths: &[String],
-    files: &BTreeMap<String, ServiceFile>,
-    tr: Translator,
-) -> Vec<String> {
-    println!("\n{}", visible(name));
-    for path in paths {
-        println!("  {path}");
+#[derive(Default)]
+struct ModuleIndex {
+    direct: BTreeMap<String, Vec<(String, PamStackEntry)>>,
+    parents: BTreeMap<String, Vec<(String, PamStackKind)>>,
+}
+
+impl ModuleIndex {
+    fn read(root: &SystemRoot, tr: Translator) -> Result<Self, CliError> {
+        let mut index = Self::default();
+        for service in service_names(root).map_err(|error| read_error(tr, error))? {
+            let file = match read_service_file(root, &service) {
+                Ok(file) => file,
+                Err(error) => {
+                    eprintln!("{}", read_error(tr, error));
+                    continue;
+                }
+            };
+            for entry in file.entries {
+                if include_directive(&entry).is_some() {
+                    index
+                        .parents
+                        .entry(entry.module)
+                        .or_default()
+                        .push((service.clone(), entry.kind));
+                } else if let Some(name) = entry.module.rsplit('/').next() {
+                    index
+                        .direct
+                        .entry(name.into())
+                        .or_default()
+                        .push((service.clone(), entry));
+                }
+            }
+        }
+        Ok(index)
     }
-    let mut related = Vec::new();
-    for service in files.keys() {
-        let trace = trace_service(service, |target| {
-            files.get(target).map(|f| f.entries.as_slice())
-        });
-        for ((source, line), entry) in trace.modules {
-            if !matches_module(&entry, name) {
-                continue;
+
+    fn describe(&self, name: &str, paths: &[String], tr: Translator) -> Vec<String> {
+        println!("\n{}", visible(name));
+        for path in paths {
+            println!("  {path}");
+        }
+        let mut rows = BTreeMap::new();
+        for (source, entry) in self.direct.get(name).into_iter().flatten() {
+            // От строки модуля поднимаемся только к тем сервисам, которые
+            // включают её тип PAM. Каждый сервис обходим один раз на строку.
+            let mut queue = VecDeque::from([source.as_str()]);
+            let mut visited = BTreeSet::new();
+            while let Some(service) = queue.pop_front() {
+                if !visited.insert(service) {
+                    continue;
+                }
+                rows.insert((service, source.as_str(), entry.line_number), entry);
+                for (parent, kind) in self.parents.get(service).into_iter().flatten() {
+                    if *kind == PamStackKind::Include || *kind == entry.kind {
+                        queue.push_back(parent);
+                    }
+                }
             }
-            if related.last() != Some(service) {
-                related.push(service.clone());
+        }
+        let mut related = Vec::new();
+        for ((service, source, line), entry) in rows {
+            if related.last().is_none_or(|last| last != service) {
+                related.push(service.to_owned());
             }
-            let origin = if service == &source {
-                visible(&source)
+            let origin = if service == source {
+                visible(source)
             } else {
-                format!("{} → {}", visible(service), visible(&source))
+                format!("{} → {}", visible(service), visible(source))
             };
             println!(
                 "  {origin}:{line}  {} {} {}",
@@ -260,40 +369,24 @@ fn describe_module(
                 visible(&entry.options.join(" "))
             );
         }
-    }
-    if related.is_empty() {
-        println!(
-            "{}",
-            tr.choose(
-                "Ссылок в прочитанных файлах нет.",
-                "No references in the files read."
-            )
-        );
-    }
-    related
-}
-
-fn readable_services(
-    root: &SystemRoot,
-    tr: Translator,
-) -> Result<BTreeMap<String, ServiceFile>, CliError> {
-    let mut files = BTreeMap::new();
-    for name in service_names(root).map_err(|error| read_error(tr, error))? {
-        match read_service_file(root, &name) {
-            Ok(file) => {
-                files.insert(name, file);
-            }
-            Err(error) => eprintln!("{}", read_error(tr, error)),
+        if related.is_empty() {
+            println!(
+                "{}",
+                tr.choose(
+                    "Ссылок в прочитанных файлах нет.",
+                    "No references in the files read."
+                )
+            );
         }
+        related
     }
-    Ok(files)
 }
 
 pub fn module(root: &SystemRoot, name: &str, tr: Translator) -> Result<(), CliError> {
     let paths = module_paths(root, tr)?;
-    let files = readable_services(root, tr)?;
+    let index = ModuleIndex::read(root, tr)?;
     let detected = paths.get(name).map(Vec::as_slice).unwrap_or_default();
-    let related = describe_module(name, detected, &files, tr);
+    let related = index.describe(name, detected, tr);
     if detected.is_empty() && related.is_empty() {
         return Err(CliError::new(
             tr.language(),
@@ -307,20 +400,26 @@ pub fn modules_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(
     let modules = module_paths(root, tr)?;
     let entries: Vec<_> = modules.iter().collect();
     let items: Vec<_> = entries.iter().map(|(name, _)| visible(name)).collect();
+    let mut references = None;
     loop {
         println!("\n{}", tr.choose("PAM-модули", "PAM modules"));
         let Some(index) = select(tr, &items, tr.choose("Модуль: ", "Module: "))? else {
             return Ok(());
         };
         let (name, paths) = entries[index];
-        let related = describe_module(name, paths, &readable_services(root, tr)?, tr);
+        if references.is_none() {
+            references = Some(ModuleIndex::read(root, tr)?);
+        }
+        let related = references.as_ref().unwrap().describe(name, paths, tr);
         let items: Vec<_> = related.iter().map(|name| visible(name)).collect();
         if let Some(index) = select(
             tr,
             &items,
             tr.choose("Связанный сервис: ", "Related service: "),
         )? {
-            browse_service(root, related[index].clone(), tr, color)?;
+            if browse_service(root, related[index].clone(), tr, color)? {
+                references = None;
+            }
         }
     }
 }

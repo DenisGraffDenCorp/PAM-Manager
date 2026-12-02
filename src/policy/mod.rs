@@ -49,23 +49,33 @@ pub const STACK: &str = if cfg!(feature = "system-package") {
     LEGACY_STACK
 };
 pub const DESIRED: &str = TEST_STACKS[LAYOUT][0];
+const LOCAL_ENABLED: &str = "# PAM Manager: local account check only\nauth requisite pam_deny.so\naccount required pam_localuser.so\npassword requisite pam_deny.so\nsession requisite pam_deny.so\n";
+const LOCAL_PAUSED: &str = "# PAM Manager: local account check only\nauth requisite pam_deny.so\naccount requisite pam_deny.so\npassword requisite pam_deny.so\nsession requisite pam_deny.so\n";
 
 fn known_managed_stack(stack: &str) -> bool {
     matches!(stack, LEGACY_STACK | PACKAGED_STACK)
         || TEST_STACKS.iter().flatten().any(|known| *known == stack)
 }
 
-fn known_rendered_hash(value: &str) -> bool {
-    TEST_STACKS
-        .iter()
-        .flatten()
-        .any(|stack| hash(stack.as_bytes()) == value)
+fn known_rendered_hash(service: Service, value: &str) -> bool {
+    match service {
+        Service::Test => TEST_STACKS
+            .iter()
+            .flatten()
+            .any(|stack| hash(stack.as_bytes()) == value),
+        Service::LocalAccount => [LOCAL_ENABLED, LOCAL_PAUSED]
+            .iter()
+            .any(|stack| hash(stack.as_bytes()) == value),
+        Service::Sshd => true, // A separate guard verifies that the original SSH stack is retained.
+    }
 }
 pub const LIMIT: usize = 16384;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Service {
     #[serde(rename = "pam-manager-test")]
     Test,
+    #[serde(rename = "pam-manager-local-account")]
+    LocalAccount,
     #[serde(rename = "sshd")]
     Sshd,
 }
@@ -73,12 +83,14 @@ impl Service {
     pub fn name(self) -> &'static str {
         match self {
             Self::Test => "pam-manager-test",
+            Self::LocalAccount => "pam-manager-local-account",
             Self::Sshd => "sshd",
         }
     }
     pub fn path(self) -> &'static str {
         match self {
             Self::Test => "/etc/pam.d/pam-manager-test",
+            Self::LocalAccount => "/etc/pam.d/pam-manager-local-account",
             Self::Sshd => "/etc/pam.d/sshd",
         }
     }
@@ -92,6 +104,14 @@ pub struct DesiredPolicy {
     pub auth: Vec<Auth>,
     #[serde(default)]
     pub account: Vec<AccountGate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_account: Option<LocalAccountMode>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalAccountMode {
+    Enabled,
+    Paused,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,6 +146,16 @@ pub enum Control {
     Requisite,
 }
 impl DesiredPolicy {
+    pub fn local_account(mode: LocalAccountMode) -> Self {
+        Self {
+            service: Service::LocalAccount,
+            self_test_user: "nobody".into(),
+            auth: Vec::new(),
+            account: Vec::new(),
+            local_account: Some(mode),
+        }
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() > LIMIT {
             return Err("policy exceeds 16 KiB".into());
@@ -139,21 +169,29 @@ impl DesiredPolicy {
             Service::Test
                 if self.auth.len() == 1
                     && self.account.is_empty()
+                    && self.local_account.is_none()
                     && crate::usb_auth::valid_user(&self.self_test_user) =>
+            {
+                Ok(())
+            }
+            Service::LocalAccount
+                if self.auth.is_empty()
+                    && self.account.is_empty()
+                    && self.local_account.is_some()
+                    && self.self_test_user == "nobody" =>
             {
                 Ok(())
             }
             Service::Sshd
                 if self.auth.is_empty()
                     && self.account.len() == 1
+                    && self.local_account.is_none()
                     && self.account[0].user == "usbssh"
                     && self.self_test_user == "usbssh" =>
             {
                 Ok(())
             }
-            _ => Err(
-                "only one USB test primitive or usbssh scoped SSH account gate is allowed".into(),
-            ),
+            _ => Err("unsupported policy for the selected PAM service".into()),
         }
     }
     pub fn render(&self) -> &'static str {
@@ -169,6 +207,10 @@ impl DesiredPolicy {
                 TEST_STACKS[LAYOUT][control + usize::from(auth.quiet)]
             }),
             Service::Sshd => ssh_block::BLOCK,
+            Service::LocalAccount => match self.local_account {
+                Some(LocalAccountMode::Enabled) => LOCAL_ENABLED,
+                _ => LOCAL_PAUSED,
+            },
         }
     }
 }
@@ -220,18 +262,16 @@ impl ChangePlan {
         policy.validate()?;
         let before = current.as_ref().map(|x| x.0.clone());
         let text = current.map(|x| String::from_utf8(x.1)).transpose()?;
-        // Refuse to replace an unfamiliar stack, even on the isolated service.
-        if policy.service == Service::Test {
-            if let Some(s) = &text {
-                if !known_managed_stack(s) {
-                    return Err(
-                        "existing isolated stack is not recognized; no automatic overwrite".into(),
-                    );
-                }
-            }
+        // Узнаём точные шаблоны, а не только имя или комментарий в файле.
+        if text.as_deref().is_some_and(|s| match policy.service {
+            Service::Test => !known_managed_stack(s),
+            Service::LocalAccount => !matches!(s, LOCAL_ENABLED | LOCAL_PAUSED),
+            Service::Sshd => false,
+        }) {
+            return Err("existing managed stack is not recognized; no automatic overwrite".into());
         }
         let desired = match policy.service {
-            Service::Test => policy.render().to_string(),
+            Service::Test | Service::LocalAccount => policy.render().to_string(),
             Service::Sshd => {
                 ssh_block::render(text.as_deref().ok_or("sshd PAM must already exist")?)?
             }
@@ -244,10 +284,10 @@ impl ChangePlan {
             .collect();
         let new: Vec<_> = desired.lines().map(str::to_string).collect();
         Ok(Self {
-            pam_type: if policy.service == Service::Sshd {
-                "account"
-            } else {
+            pam_type: if policy.service == Service::Test {
                 "auth"
+            } else {
+                "account"
             }
             .into(),
             managed_user: if policy.service == Service::Sshd {

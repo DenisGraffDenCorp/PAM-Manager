@@ -1,7 +1,8 @@
 use super::audit::Audit;
 use super::filesystem::{random_id, Directory};
 use super::{
-    hash, known_rendered_hash, valid_hash, ChangePlan, DesiredPolicy, Service, Snapshot, LIMIT,
+    hash, known_rendered_hash, valid_hash, ChangePlan, DesiredPolicy, LocalAccountMode, Service,
+    Snapshot, LIMIT, LOCAL_ENABLED,
 };
 use crate::{events::EventType, paths, state::Error};
 use serde::{Deserialize, Serialize};
@@ -48,7 +49,8 @@ impl Transaction {
             || !valid_id(id)
             || self.path != self.service.path()
             || !valid_hash(&self.after_hash)
-            || (self.service == Service::Test && !known_rendered_hash(&self.after_hash))
+            || !known_rendered_hash(self.service, &self.after_hash)
+            || (self.service == Service::LocalAccount && self.self_test_user != "nobody")
             || (self.service == Service::Sshd
                 && (self.before.is_none() || self.self_test_user != "usbssh"))
             || (self.state == TransactionState::PendingConfirmation
@@ -120,28 +122,55 @@ impl Validator for PamValidator {
     }
 }
 pub(crate) fn verify_pam_exec_module() -> Result<(), Error> {
-    let mut found = false;
-    for p in [
-        "/usr/lib/x86_64-linux-gnu/security/pam_exec.so",
-        "/usr/lib/aarch64-linux-gnu/security/pam_exec.so",
-        "/usr/lib/security/pam_exec.so",
+    verify_pam_module("pam_exec.so")
+}
+
+fn verify_pam_module(name: &str) -> Result<(), Error> {
+    for path in [
+        "/usr/lib/x86_64-linux-gnu/security",
+        "/usr/lib/aarch64-linux-gnu/security",
+        "/usr/lib/security",
     ] {
-        if Path::new(p).exists() {
-            let d = Directory::open(
-                Path::new(p).parent().ok_or("module parent missing")?,
-                false,
-                0,
-            )?;
-            if d.read("pam_exec.so", false, 4 * 1024 * 1024)?.is_some() {
-                found = true;
-                break;
-            }
+        let path = Path::new(path);
+        if path.join(name).try_exists()?
+            && Directory::open(path, false, 0)?
+                .read(name, false, 4 * 1024 * 1024)?
+                .is_some()
+        {
+            return Ok(());
         }
     }
-    if !found {
-        return Err("trusted pam_exec.so module not found".into());
+    Err(format!("trusted {name} module not found").into())
+}
+
+struct LocalAccountValidator(LocalAccountMode);
+
+impl Validator for LocalAccountValidator {
+    fn prerequisites(&self, user: &str) -> Result<(), Error> {
+        trusted_executable(Path::new(probe_executable()))?;
+        verify_pam_module("pam_deny.so")?;
+        if self.0 == LocalAccountMode::Enabled {
+            verify_pam_module("pam_localuser.so")?;
+        }
+        if !crate::usb_auth::linux::local_user_exists(user) {
+            return Err("local test account nobody is missing".into());
+        }
+        Ok(())
     }
-    Ok(())
+
+    fn authenticate(&self, user: &str) -> Result<(), Error> {
+        let absent = format!("pm-absent-{}", &random_id()?[..16]);
+        let expected = self.0 == LocalAccountMode::Enabled;
+        // Проверяем результат для существующей и отсутствующей записи.
+        // Профиль «Пауза» должен отклонить обе проверки account.
+        if crate::usb_auth::linux::local_user_exists(&absent)
+            || probe_service(Service::LocalAccount, user)? != expected
+            || probe_service(Service::LocalAccount, &absent)?
+        {
+            return Err("local account PAM check returned an unexpected result".into());
+        }
+        Ok(())
+    }
 }
 pub(crate) fn trusted_executable(path: &Path) -> Result<(), Error> {
     let d = Directory::open(path.parent().ok_or("executable parent missing")?, false, 0)?;
@@ -167,13 +196,25 @@ fn probe_executable() -> &'static str {
     }
 }
 fn probe(user: &str) -> Result<bool, Error> {
+    probe_service(Service::Test, user)
+}
+
+fn probe_service(service: Service, user: &str) -> Result<bool, Error> {
     let executable = probe_executable();
     trusted_executable(Path::new(executable))?;
     let mut command = Command::new(executable);
     if cfg!(feature = "system-package") {
+        if service == Service::LocalAccount {
+            command.arg("--local-account");
+        }
         command.arg(user);
     } else {
-        command.args(["pam-manager-test", user, "authenticate"]);
+        let operation = if service == Service::LocalAccount {
+            "acct_mgmt"
+        } else {
+            "authenticate"
+        };
+        command.args([service.name(), user, operation]);
     }
     let mut child = command
         .env_clear()
@@ -319,11 +360,7 @@ impl Engine {
         Ok(())
     }
     pub fn apply(&self, plan: &ChangePlan) -> Result<Transaction, Error> {
-        if plan.service == Service::Sshd {
-            self.apply_with_validator(plan, &super::ssh_guard::SshValidator, Failpoint::None)
-        } else {
-            self.apply_with_validator(plan, &PamValidator, Failpoint::None)
-        }
+        self.apply_service(plan, Failpoint::None)
     }
     #[cfg(feature = "policy-test-hooks")]
     pub fn apply_test(
@@ -331,10 +368,22 @@ impl Engine {
         plan: &ChangePlan,
         failpoint: Failpoint,
     ) -> Result<Transaction, Error> {
-        if plan.service == Service::Sshd {
-            self.apply_with_validator(plan, &super::ssh_guard::SshValidator, failpoint)
-        } else {
-            self.apply_with_validator(plan, &PamValidator, failpoint)
+        self.apply_service(plan, failpoint)
+    }
+    fn apply_service(&self, plan: &ChangePlan, failpoint: Failpoint) -> Result<Transaction, Error> {
+        match plan.service {
+            Service::Sshd => {
+                self.apply_with_validator(plan, &super::ssh_guard::SshValidator, failpoint)
+            }
+            Service::Test => self.apply_with_validator(plan, &PamValidator, failpoint),
+            Service::LocalAccount => {
+                let mode = if plan.desired == LOCAL_ENABLED {
+                    LocalAccountMode::Enabled
+                } else {
+                    LocalAccountMode::Paused
+                };
+                self.apply_with_validator(plan, &LocalAccountValidator(mode), failpoint)
+            }
         }
     }
     fn apply_with_validator(

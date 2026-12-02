@@ -100,9 +100,8 @@ fn expanded_auth_entries<'a>(
     }
     let mut result = Vec::new();
     for entry in &service.entries {
-        if entry.kind == PamStackKind::Include
-            || (entry.kind == PamStackKind::Auth
-                && matches!(entry.control.as_str(), "include" | "substack"))
+        if matches!(entry.kind, PamStackKind::Include | PamStackKind::Auth)
+            && crate::services::include_directive(entry).is_some()
         {
             if let Some(included) = services.iter().find(|item| item.name == entry.module) {
                 result.extend(expanded_auth_entries(services, included, visited));

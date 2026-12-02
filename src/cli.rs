@@ -771,9 +771,13 @@ fn access_view(analysis: &PamAnalysis, tr: Translator) -> String {
         })
         .collect::<Vec<_>>();
     format!(
-        "{}\n{}\n\n{}",
+        "{}\n{}\n{}\n\n{}",
         tr.choose("Способы входа", "Sign-in methods"),
         line(),
+        tr.choose(
+            "Ссылки из PAM-конфигураций. Доступность входа и результат аутентификации не проверялись.",
+            "References from PAM configurations. Sign-in availability and authentication outcomes were not tested.",
+        ),
         if users.is_empty() {
             "  —".into()
         } else {
@@ -796,13 +800,7 @@ fn entry_points_block(points: &[AccessEntryPoint], tr: Translator) -> String {
                 format!("{label} ({})", point.service)
             };
             let checks = if point.checks.is_empty() {
-                format!(
-                    "    {}",
-                    tr.choose(
-                        "Проверки для пользователя не подтверждены",
-                        "No checks proven for this user"
-                    )
-                )
+                format!("    {}", tr.choose("—", "—"))
             } else {
                 point
                     .checks
@@ -821,7 +819,10 @@ fn entry_points_block(points: &[AccessEntryPoint], tr: Translator) -> String {
                 CheckRelationship::AllRequired => {
                     format!(
                         "    {}",
-                        tr.choose("Все факторы обязательны", "All factors are required")
+                        tr.choose(
+                            "В показанных строках указаны обязательные проверки",
+                            "The listed rules specify required checks"
+                        )
                     )
                 }
                 CheckRelationship::Complex => format!(
@@ -834,22 +835,9 @@ fn entry_points_block(points: &[AccessEntryPoint], tr: Translator) -> String {
                 ),
                 CheckRelationship::Single => String::new(),
             };
-            let additional = if point.has_additional_pam_checks {
-                format!(
-                    "    {}",
-                    tr.choose("Дополнительные PAM-проверки", "Additional PAM checks")
-                )
-            } else {
-                String::new()
-            };
             format!(
-                "  {title}\n{}{}{}",
+                "  {title}\n{}{}",
                 checks,
-                if additional.is_empty() {
-                    "".into()
-                } else {
-                    format!("\n{additional}")
-                },
                 if relationship.is_empty() {
                     "".into()
                 } else {

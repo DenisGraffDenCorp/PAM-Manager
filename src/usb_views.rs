@@ -82,6 +82,12 @@ pub fn parse(args: &[String], tr: Translator) -> Result<UsbCommand, String> {
 }
 pub fn run(command: &UsbCommand, tr: Translator) -> Result<(), String> {
     if !rustix::process::geteuid().is_root() {
+        if matches!(command, UsbCommand::List) {
+            return Err(tr.choose(
+                "Список регистраций хранится вместе с защищёнными данными проверки токенов. Для просмотра выполните sudo pam-manager usb list. Подключённые носители доступны без root.",
+                "Registered tokens share a protected store with token verification data. Run sudo pam-manager usb list to view registrations. Connected drives are available without root.",
+            ).into());
+        }
         return Err(tr
             .choose(
                 "Нужны права root. Запустите команду через sudo.",

@@ -31,6 +31,7 @@ impl Fixture {
     fn policy(&self) -> DesiredPolicy {
         DesiredPolicy {
             account: vec![],
+            local_account: None,
             service: Service::Test,
             self_test_user: "pamtest".into(),
             auth: vec![Auth {
@@ -88,7 +89,10 @@ fn parser_accepts_only_the_supported_control_and_quiet_option() {
         .render()
         .contains("auth requisite pam_exec.so seteuid quiet "));
     assert!(crate::policy::known_managed_stack(policy.render()));
-    assert!(known_rendered_hash(&hash(policy.render().as_bytes())));
+    assert!(known_rendered_hash(
+        Service::Test,
+        &hash(policy.render().as_bytes())
+    ));
     assert!(DesiredPolicy::parse((updated + "quiet_log=true\n").as_bytes()).is_err());
 }
 #[test]
@@ -508,6 +512,7 @@ fn journal_policy_trust_boundary() {
 }
 fn ssh_policy() -> DesiredPolicy {
     DesiredPolicy {
+        local_account: None,
         service: Service::Sshd,
         self_test_user: "usbssh".into(),
         auth: vec![],
@@ -675,6 +680,6 @@ fn package_layout_and_old_managed_stack_are_compatible() {
     let old = "# PAM Manager: TEST SERVICE ONLY; managed USB authentication\nauth required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb auth usb\n";
     std::fs::write(f.path(), old).unwrap();
     let plan = f.plan();
-    assert!(known_rendered_hash(plan.expected_hash()));
+    assert!(known_rendered_hash(Service::Test, plan.expected_hash()));
     assert_eq!(plan.changes(), cfg!(feature = "system-package"));
 }

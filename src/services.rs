@@ -30,6 +30,15 @@ pub struct ServiceTrace {
     pub modules: BTreeMap<(String, usize), PamStackEntry>,
 }
 
+pub fn include_directive(entry: &PamStackEntry) -> Option<&'static str> {
+    match (entry.kind, entry.control.as_str()) {
+        (PamStackKind::Include, _) => Some("@include"),
+        (_, "include") => Some("include"),
+        (_, "substack") => Some("substack"),
+        _ => None,
+    }
+}
+
 pub fn service_names(root: &SystemRoot) -> Result<Vec<String>> {
     let dir = root.pam_dir();
     let mut names = Vec::new();
@@ -115,16 +124,11 @@ pub fn trace_service<T: AsRef<[PamStackEntry]>>(
             if !debian_include && scope.is_some_and(|kind| entry.kind != kind) {
                 continue;
             }
-            let directive = match (debian_include, entry.control.as_str()) {
-                (true, _) => "@include",
-                (_, "include") => "include",
-                (_, "substack") => "substack",
-                _ => {
-                    trace
-                        .modules
-                        .insert((from.clone(), entry.line_number), entry.clone());
-                    continue;
-                }
+            let Some(directive) = include_directive(entry) else {
+                trace
+                    .modules
+                    .insert((from.clone(), entry.line_number), entry.clone());
+                continue;
             };
             let inherited = if debian_include {
                 scope

@@ -3,7 +3,7 @@ name: PAM test stack VM
 on:
   push:
     branches: ['codex/pam-manager-ui']
-    paths: ['src/**', 'scripts/vm/verify-test-stack-menu.sh', '.github/workflows/pam-menu-vm.yml']
+    paths: ['src/**', 'packaging/pam-probe.c', 'scripts/vm/verify-test-stack-menu.sh', 'scripts/vm/Measure-PamMenu.py', '.github/workflows/pam-menu-vm.yml']
   workflow_dispatch:
 
 permissions:
@@ -17,30 +17,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Build both CLI versions and measure startup
+      - name: Build both CLI versions and measure interaction
         shell: bash
         run: |
           cargo build --release --locked
           cp target/release/pam-manager "$RUNNER_TEMP/pam-manager-candidate"
           mkdir "$RUNNER_TEMP/pam-manager-baseline"
-          git archive 31f6f64eefa177ee0c099655a0b7c6209372d54f | tar -xf - -C "$RUNNER_TEMP/pam-manager-baseline"
+          git archive 8b13ae0 | tar -xf - -C "$RUNNER_TEMP/pam-manager-baseline"
           cargo build --release --locked --manifest-path "$RUNNER_TEMP/pam-manager-baseline/Cargo.toml" --target-dir "$GITHUB_WORKSPACE/target"
-          python3 - "$GITHUB_WORKSPACE/target/release/pam-manager" "$RUNNER_TEMP/pam-manager-candidate" <<'PY'
-          import statistics
-          import subprocess
-          import sys
-          import time
-
-          for name, binary in zip(("baseline", "candidate"), sys.argv[1:]):
-              samples = []
-              for _ in range(10):
-                  started = time.monotonic()
-                  subprocess.run([binary, "--lang", "en", "--no-color"], input=b"0\n",
-                                 stdout=subprocess.DEVNULL, check=True, timeout=30)
-                  samples.append((time.monotonic() - started) * 1000)
-              print(f"CLI startup/exit {name}: median {statistics.median(samples):.2f} ms (10 runs)")
-          PY
-      - name: Apply and roll back real PAM rules only on the isolated stack
+          sudo python3 scripts/vm/Measure-PamMenu.py "$GITHUB_WORKSPACE/target/release/pam-manager" "$RUNNER_TEMP/pam-manager-candidate"
+      - name: Build packaged-layout binary for isolated PAM tests
+        run: |
+          cargo build --release --locked --features system-package,policy-test-hooks
+          cp target/release/pam-manager "$RUNNER_TEMP/pam-manager-pam-tests"
+      - name: Apply and roll back the two isolated PAM services
         env:
           PAM_MANAGER_TEST_VM: '1'
-        run: bash scripts/vm/verify-test-stack-menu.sh "$RUNNER_TEMP/pam-manager-candidate"
+        run: bash scripts/vm/verify-test-stack-menu.sh "$RUNNER_TEMP/pam-manager-pam-tests"

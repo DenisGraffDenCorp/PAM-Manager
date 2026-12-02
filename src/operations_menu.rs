@@ -11,7 +11,7 @@ use pam_manager::{
     notification,
     policy::{
         engine::{Engine, TransactionState},
-        Auth, Control, DesiredPolicy, Primitive, Service,
+        Auth, Control, DesiredPolicy, LocalAccountMode, Primitive, Service,
     },
     rules::{Action, RuleEngine},
     state::{self, State},
@@ -337,7 +337,7 @@ impl Menu {
                     self.t("Отозвать токен", "Revoke token"),
                 ],
             )?;
-            if matches!(choice.as_str(), "1" | "2" | "3" | "4") && !self.root() {
+            if matches!(choice.as_str(), "2" | "3" | "4") && !self.root() {
                 self.wait()?;
                 continue;
             }
@@ -472,7 +472,7 @@ impl Menu {
                 .as_str()
             {
                 "1" => self.preview_test_rule()?,
-                "2" if self.root() => self.restore_test_stack()?,
+                "2" if self.root() => self.restore_managed_stack(Service::Test)?,
                 "2" => self.wait()?,
                 "" | "0" | "b" | "q" | "quit" => return Ok(()),
                 _ => {}
@@ -513,18 +513,58 @@ impl Menu {
         else {
             return Ok(());
         };
+        self.preview_managed_policy(DesiredPolicy {
+            service: Service::Test,
+            self_test_user: user,
+            auth: vec![Auth {
+                kind: Primitive::UsbAuth,
+                control,
+                quiet,
+            }],
+            account: Vec::new(),
+            local_account: None,
+        })
+    }
+
+    pub fn local_account_policy(&self) -> Result<(), CliError> {
+        loop {
+            match self
+                .choose(
+                    Service::LocalAccount.name(),
+                    &[
+                        self.t(
+                            "Разрешить проверки локальных учётных записей",
+                            "Enable local account checks",
+                        ),
+                        self.t(
+                            "Приостановить проверки (отклонять все запросы)",
+                            "Pause checks (deny all requests)",
+                        ),
+                        self.t(
+                            "Откат или восстановление после сбоя [root]",
+                            "Roll back or recover an interrupted change [root]",
+                        ),
+                    ],
+                )?
+                .as_str()
+            {
+                "1" => self.preview_managed_policy(DesiredPolicy::local_account(
+                    LocalAccountMode::Enabled,
+                ))?,
+                "2" => self.preview_managed_policy(DesiredPolicy::local_account(
+                    LocalAccountMode::Paused,
+                ))?,
+                "3" if self.root() => self.restore_managed_stack(Service::LocalAccount)?,
+                "3" => self.wait()?,
+                "" | "0" | "b" | "q" | "quit" => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+
+    fn preview_managed_policy(&self, policy: DesiredPolicy) -> Result<(), CliError> {
         let engine = Engine::default();
         let prepared = (|| -> Result<_, state::Error> {
-            let policy = DesiredPolicy {
-                service: Service::Test,
-                self_test_user: user,
-                auth: vec![Auth {
-                    kind: Primitive::UsbAuth,
-                    control,
-                    quiet,
-                }],
-                account: Vec::new(),
-            };
             // Policy генерируется в памяти. Движок проверяет тот же план и
             // тот же снимок файла, которые показаны перед подтверждением.
             let source = toml::to_string(&policy)?;
@@ -539,39 +579,61 @@ impl Menu {
         if !plan.changes() || !self.root() {
             return self.wait();
         }
-        if self.confirm(self.t(
-            "Изменится только pam-manager-test. Для применения нужен работающий виртуальный тестовый токен.",
-            "This changes pam-manager-test only. Applying requires a working virtual test token.",
-        ), "APPLY")? {
-            self.finish(engine.apply(&plan).map(|tx| {
-                println!("{} {}", self.t("Транзакция", "Transaction"), tx.id);
-            }).map_err(|error| error.to_string()))?;
+        let message = if policy.service == Service::Test {
+            self.t("Изменится только pam-manager-test. Для применения нужен работающий виртуальный тестовый токен.",
+                   "This changes pam-manager-test only. Applying requires a working virtual test token.")
+        } else {
+            self.t("Изменится только pam-manager-local-account. Приложения, использующие этот сервис, сразу получат новый результат account.",
+                   "This changes only pam-manager-local-account. Applications using it will immediately see the new account result.")
+        };
+        if self.confirm(message, "APPLY")? {
+            self.finish(
+                engine
+                    .apply(&plan)
+                    .map(|tx| {
+                        println!("{} {}", self.t("Транзакция", "Transaction"), tx.id);
+                    })
+                    .map_err(|error| error.to_string()),
+            )?;
         }
         Ok(())
     }
 
-    fn restore_test_stack(&self) -> Result<(), CliError> {
+    fn restore_managed_stack(&self, service: Service) -> Result<(), CliError> {
         let engine = Engine::default();
         let current = match pam_manager::services::read_service_file(
             &pam_manager::paths::SystemRoot::real_system(),
-            Service::Test.name(),
+            service.name(),
         ) {
-            Ok(file) => pam_manager::policy::hash(file.text.as_bytes()),
+            Ok(file) => Some(pam_manager::policy::hash(file.text.as_bytes())),
+            Err(error) if error.io_error().kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return self.finish(Err(error.to_string())),
         };
         let transactions = match engine.transactions() {
             Ok(transactions) => transactions,
             Err(error) => return self.finish(Err(error.to_string())),
         };
-        let Some(tx) = transactions.iter().rev().find(|tx| {
-            tx.service == Service::Test
-                && tx.state == TransactionState::Committed
-                && tx.after_hash == current
+        let attempts = || transactions.iter().rev().filter(|tx| tx.service == service);
+        let interrupted = attempts().find(|tx| {
+            matches!(
+                tx.state,
+                TransactionState::Planned
+                    | TransactionState::BackedUp
+                    | TransactionState::Applied
+                    | TransactionState::Validated
+                    | TransactionState::Failed
+            )
+        });
+        let Some(tx) = interrupted.or_else(|| {
+            attempts().find(|tx| {
+                tx.state == TransactionState::Committed
+                    && current.as_deref() == Some(tx.after_hash.as_str())
+            })
         }) else {
             return self.finish(Err(self
                 .t(
-                    "Нет завершённой тестовой транзакции для текущего файла.",
-                    "No committed test transaction matches the current file.",
+                    "Нет транзакции, которую можно восстановить из этого меню.",
+                    "No transaction is available to restore from this menu.",
                 )
                 .into()));
         };
