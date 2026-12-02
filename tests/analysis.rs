@@ -291,7 +291,11 @@ fn access_summary_respects_module_configuration_and_complex_controls() {
 
 fn run(args: &[&str], environment: &[(&str, &str)]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pam-manager"));
-    command.args(args).env("NO_COLOR", "1");
+    command
+        .args(args)
+        .env("NO_COLOR", "1")
+        .env_remove("HOME")
+        .env_remove("XDG_CONFIG_HOME");
     for (key, value) in environment {
         command.env(key, value);
     }
@@ -305,11 +309,16 @@ fn run(args: &[&str], environment: &[(&str, &str)]) -> String {
 }
 
 fn run_interactive(input: &[u8]) -> String {
+    run_interactive_in("ru", input)
+}
+
+fn run_interactive_in(language: &str, input: &[u8]) -> String {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
     let mut child = Command::new(env!("CARGO_BIN_EXE_pam-manager"))
-        .args(["--root", root])
+        .args(["--root", root, "--lang", language])
         .env("NO_COLOR", "1")
-        .env("HOME", tempfile_path("interactive-home"))
+        .env_remove("HOME")
+        .env_remove("XDG_CONFIG_HOME")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -446,9 +455,12 @@ fn persisted_language_is_used_and_uppercase_back_navigation_works() {
 
 #[test]
 fn advanced_module_table_preserves_every_reference_without_ellipsis() {
-    let stdout = run_interactive(b"7\n2\n6\n4\n0\n0\n0\n");
+    let stdout = run_interactive_in("en", b"6\n4\n0\n0\n0\n");
     assert!(!stdout.contains('…'));
-    assert_eq!(stdout.matches("PAM modules\n").count(), 1);
+    assert_eq!(
+        stdout.lines().filter(|line| *line == "PAM modules").count(),
+        1
+    );
     assert_eq!(stdout.matches("Findings\n").count(), 1);
     for name in [
         "pam_phone.so",
