@@ -800,7 +800,7 @@ fn entry_points_block(points: &[AccessEntryPoint], tr: Translator) -> String {
                 format!("{label} ({})", point.service)
             };
             let checks = if point.checks.is_empty() {
-                format!("    {}", tr.choose("—", "—"))
+                "    —".to_owned()
             } else {
                 point
                     .checks

@@ -1,12 +1,34 @@
-# PAM Policy Transactions — TEST SERVICE ONLY
+# PAM Policy Transactions
 
-The Arch and Debian packages supports applying policy to the isolated `pam-manager-test`
-service at `/etc/pam.d/pam-manager-test`. Preview, installation and ordinary menu
+The Arch and Debian packages support two dedicated stacks. `pam-manager-test`
+is the isolated USB test service. `pam-manager-local-account` is an application
+service for local account checks. Preview, installation and ordinary menu
 navigation leave authentication configuration unchanged. The typed service parser
 rejects `sudo`, `login`, `su`, `common-*`, `system-auth` and display managers.
 
 The prior experimental `sshd` gate is scoped to `usbssh` and the Debian test VM.
 Packaged builds reject SSH apply and confirmation. See the test setup below.
+
+## Dedicated local account service
+
+The PAM management menu creates, pauses and restores `pam-manager-local-account`.
+The enabled template uses `pam_localuser.so` for `account`. The paused template
+denies all account checks. Both templates deny `auth`, `password` and `session`.
+A consumer calls `pam_acct_mgmt` only after independently establishing the
+identity it is checking. Applications must treat a missing managed stack as an
+error, since PAM may otherwise select its `other` configuration.
+
+The equivalent CLI policy is:
+
+```toml
+service = "pam-manager-local-account"
+self_test_user = "nobody"
+local_account = "enabled"
+```
+
+Set `local_account = "paused"` for the deny-all account template. The engine
+checks the actual PAM response for `nobody` and an absent username. It refuses to
+overwrite a same-named stack whose contents differ from both known templates.
 
 ## Format / Формат
 

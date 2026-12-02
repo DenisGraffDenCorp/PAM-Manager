@@ -94,6 +94,14 @@ impl Service {
             Self::Sshd => "/etc/pam.d/sshd",
         }
     }
+
+    pub fn recognizes_managed_stack(self, text: &str) -> bool {
+        match self {
+            Self::Test => known_managed_stack(text),
+            Self::LocalAccount => matches!(text, LOCAL_ENABLED | LOCAL_PAUSED),
+            Self::Sshd => false,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -263,11 +271,11 @@ impl ChangePlan {
         let before = current.as_ref().map(|x| x.0.clone());
         let text = current.map(|x| String::from_utf8(x.1)).transpose()?;
         // Узнаём точные шаблоны, а не только имя или комментарий в файле.
-        if text.as_deref().is_some_and(|s| match policy.service {
-            Service::Test => !known_managed_stack(s),
-            Service::LocalAccount => !matches!(s, LOCAL_ENABLED | LOCAL_PAUSED),
-            Service::Sshd => false,
-        }) {
+        if policy.service != Service::Sshd
+            && text
+                .as_deref()
+                .is_some_and(|s| !policy.service.recognizes_managed_stack(s))
+        {
             return Err("existing managed stack is not recognized; no automatic overwrite".into());
         }
         let desired = match policy.service {

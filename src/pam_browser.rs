@@ -193,7 +193,13 @@ fn browse_service(
         let editable = root
             .is_real_system()
             .then(|| managed_service(name))
-            .flatten();
+            .flatten()
+            .filter(|service| {
+                files
+                    .get(name)
+                    .and_then(|file| file.as_ref().ok())
+                    .is_some_and(|file| service.recognizes_managed_stack(&file.text))
+            });
         let mut items: Vec<_> = related.iter().map(|name| visible(name)).collect();
         if let Some(service) = editable {
             items.push(
@@ -223,6 +229,14 @@ fn browse_service(
                     manage(service, tr, color)?;
                     files.clear();
                     managed = true;
+                    if root
+                        .pam_dir()
+                        .join(name)
+                        .try_exists()
+                        .is_ok_and(|exists| !exists)
+                    {
+                        history.pop();
+                    }
                 }
             }
             Some(index) => history.push(related[index].clone()),
@@ -407,16 +421,21 @@ pub fn modules_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(
             return Ok(());
         };
         let (name, paths) = entries[index];
-        if references.is_none() {
-            references = Some(ModuleIndex::read(root, tr)?);
-        }
-        let related = references.as_ref().unwrap().describe(name, paths, tr);
-        let items: Vec<_> = related.iter().map(|name| visible(name)).collect();
-        if let Some(index) = select(
-            tr,
-            &items,
-            tr.choose("Связанный сервис: ", "Related service: "),
-        )? {
+        loop {
+            let catalog = match &mut references {
+                Some(catalog) => catalog,
+                missing => missing.insert(ModuleIndex::read(root, tr)?),
+            };
+            let related = catalog.describe(name, paths, tr);
+            let items: Vec<_> = related.iter().map(|name| visible(name)).collect();
+            let Some(index) = select(
+                tr,
+                &items,
+                tr.choose("Связанный сервис: ", "Related service: "),
+            )?
+            else {
+                break;
+            };
             if browse_service(root, related[index].clone(), tr, color)? {
                 references = None;
             }

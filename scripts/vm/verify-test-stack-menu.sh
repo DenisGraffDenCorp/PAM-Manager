@@ -80,8 +80,13 @@ grep -Fq 'Action canceled.' "$tmp/local-cancel"
 printf '# externally managed\naccount required pam_deny.so\n' > "$tmp/foreign"
 sudo install -m 644 "$tmp/foreign" "$local_service"
 number=$(cli services | awk '$0 == "pam-manager-local-account" {print NR}')
-printf '1\n%s\n1\n1\n0\n0\n0\n0\n0\n' "$number" | root_cli > "$tmp/local-foreign"
-grep -Fq 'existing managed stack is not recognized' "$tmp/local-foreign"
+printf '1\n%s\n0\n0\n0\n' "$number" | root_cli > "$tmp/local-foreign"
+grep -Fq 'Changes are unavailable from this menu.' "$tmp/local-foreign"
+policy=/etc/pam-manager/local-account-test.toml
+printf 'service = "pam-manager-local-account"\nself_test_user = "nobody"\nlocal_account = "enabled"\n' > "$tmp/local-policy"
+sudo install -m 600 "$tmp/local-policy" "$policy"
+if root_cli pam plan --policy "$policy" > "$tmp/foreign-plan" 2>&1; then exit 1; fi
+grep -Fq 'existing managed stack is not recognized' "$tmp/foreign-plan"
 cmp "$tmp/foreign" "$local_service"
 sudo rm "$local_service"
 
@@ -112,7 +117,6 @@ rollback_local
 [[ $(sha256sum "$local_service") == "$enabled" ]]
 sudo "$probe" --local-account nobody
 
-policy=/etc/pam-manager/local-account-test.toml
 printf 'service = "pam-manager-local-account"\nself_test_user = "nobody"\nlocal_account = "arbitrary"\n' > "$tmp/local-policy"
 sudo install -m 600 "$tmp/local-policy" "$policy"
 if root_cli pam plan --policy "$policy"; then exit 1; fi
@@ -137,6 +141,7 @@ rollback_local
 sudo "$probe" --local-account nobody
 rollback_local
 [[ ! -e $local_service ]]
+if sudo "$probe" --local-account nobody; then exit 1; else [[ $? == 2 ]]; fi
 snapshot > "$tmp/after-local"
 cmp "$tmp/before" "$tmp/after-local"
 echo 'Local account service passed: create, pause, repeat, invalid input, root denial, cancellation, automatic rollback, interrupted recovery and unchanged system PAM.'

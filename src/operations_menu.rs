@@ -638,6 +638,12 @@ impl Menu {
                 .into()));
         };
         println!("{}  {}", tx.path, tx.id);
+        if service == Service::LocalAccount && tx.before.is_none() {
+            println!("{}", self.t(
+                "Если приложение уже использует сервис, отключите его там до удаления файла. При отсутствии файла PAM может выбрать стек other.",
+                "Disable this service in the application before removing its file. PAM may select the other stack when the file is absent.",
+            ));
+        }
         if self.confirm(self.t(
             "Откат проверит текущий файл и резервную копию. Если файла до транзакции не было, он будет удалён.",
             "Rollback checks the current file and backup. If the file was absent before the transaction, it is removed.",
