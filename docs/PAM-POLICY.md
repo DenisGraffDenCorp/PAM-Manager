@@ -216,11 +216,19 @@ records transaction IDs/hashes and evidence paths.
 
 ## Debian test VM SSH gate
 
-The prior VM experiment used a fixed account gate for the `usbssh` test account
-and a root-owned `ssh-gate.toml` binding to its registered virtual token. The
+In the prepared Debian VM, select **Manage PAM → sshd → Change sign-in rules**.
+Choose the USB requirement and select the dedicated account `usbssh`. The
+menu supports preview, apply, confirmation after a fresh SSH login and
+restoration. It generates the policy and selects the transaction internally.
+
+The fixed account gate uses the root-owned `ssh-gate.toml` binding to the
+`usbssh` account's registered virtual token. The
 renderer inserts one block at the Debian account anchor and preserves the other
 bytes of the PAM stack. Apply requires a fresh pinned loopback `pamtest` SSH
 login, a valid token, a valid `sshd` configuration and installed test binaries.
+Provision the root-owned `/etc/pam-manager-ssh-lab-vm` marker with the line
+`pam-manager-sshd-vm-v1` only after taking a VM snapshot and verifying console
+recovery. Writes also require `systemd-detect-virt --vm` to succeed.
 The root transaction arms a two-minute rollback timer before writing the block.
 `pam confirm ID` requires a valid token and fresh recovery login and cancels the
 timer after saving the committed transaction. If the VM reboots, root can run

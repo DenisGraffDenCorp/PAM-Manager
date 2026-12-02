@@ -35,6 +35,21 @@ fn read_root(path: &str, private: bool, max: usize) -> Result<Vec<u8>, Error> {
     .ok_or("trusted file missing")?
     .1)
 }
+pub(crate) fn lab_marker() -> Result<(), Error> {
+    if cfg!(feature = "system-package") {
+        return Err("the SSH rule is available only in the Debian VM build".into());
+    }
+    if read_root("/etc/pam-manager-ssh-lab-vm", false, 128)
+        .ok()
+        .as_deref()
+        != Some(b"pam-manager-sshd-vm-v1\n")
+    {
+        return Err(
+            "the SSH lab marker must be provisioned after verifying VM console recovery".into(),
+        );
+    }
+    Ok(())
+}
 pub fn recovery_probe() -> Result<(), Error> {
     read_root("/etc/pam-manager/recovery-ssh.key", true, 16384)?;
     read_root("/etc/pam-manager/recovery-known-hosts", true, 16384)?;
@@ -78,11 +93,8 @@ pub fn recovery_probe() -> Result<(), Error> {
 pub struct SshValidator;
 impl Validator for SshValidator {
     fn prerequisites(&self, user: &str) -> Result<(), Error> {
-        if cfg!(feature = "system-package") {
-            return Err(
-                "the experimental SSH USB gate is available only on the Debian test setup".into(),
-            );
-        }
+        lab_marker()?;
+        run("/usr/bin/systemd-detect-virt", &args(&["--vm"]))?;
         let distro = String::from_utf8(read_root("/usr/lib/os-release", false, 16384)?)?;
         if !distro
             .lines()
@@ -98,15 +110,20 @@ impl Validator for SshValidator {
         trusted_executable(Path::new(LEGACY_USB_HELPER))?;
         verify_pam_exec_module()?;
         let passwd = String::from_utf8(read_root("/etc/passwd", false, 1024 * 1024)?)?;
-        let uid = |name: &str| -> Result<u32, Error> {
+        let account_ids = |name: &str| -> Result<(u32, u32), Error> {
             let row = passwd
                 .lines()
                 .find(|l| l.split(':').next() == Some(name))
                 .ok_or("required local account missing")?;
-            let v = row.split(':').nth(2).ok_or("local uid missing")?.parse()?;
-            Ok(v)
+            let mut ids = row.split(':').skip(2);
+            Ok((
+                ids.next().ok_or("local uid missing")?.parse()?,
+                ids.next().ok_or("local gid missing")?.parse()?,
+            ))
         };
-        if uid("usbssh")? == 0 || uid("pamtest")? == 0 {
+        let (target_uid, target_gid) = account_ids("usbssh")?;
+        let (recovery_uid, _) = account_ids("pamtest")?;
+        if target_uid == 0 || recovery_uid == 0 || target_uid == recovery_uid || target_gid == 0 {
             return Err("root aliases forbidden for test/recovery users".into());
         }
         let groups = String::from_utf8(read_root("/etc/group", false, 1024 * 1024)?)?;
@@ -114,7 +131,7 @@ impl Validator for SshValidator {
             let v: Vec<_> = l.split(':').collect();
             v.len() == 4
                 && ["sudo", "wheel"].contains(&v[0])
-                && v[3].split(',').any(|u| u == "usbssh")
+                && (v[2].parse::<u32>() == Ok(target_gid) || v[3].split(',').any(|u| u == "usbssh"))
         }) {
             return Err("usbssh must not be a sudoer".into());
         }

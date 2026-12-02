@@ -11,7 +11,8 @@ use pam_manager::{
     notification,
     policy::{
         engine::{Engine, TransactionState},
-        Auth, Control, DesiredPolicy, LocalAccountMode, Primitive, Service,
+        AccountGate, Auth, Control, DesiredPolicy, GatePrimitive, LocalAccountMode, Primitive,
+        Service,
     },
     rules::{Action, RuleEngine},
     state::{self, State},
@@ -562,6 +563,83 @@ impl Menu {
         }
     }
 
+    pub fn ssh_policy(&self) -> Result<(), CliError> {
+        loop {
+            match self
+                .choose(
+                    self.t("Правила входа sshd", "sshd sign-in rules"),
+                    &[
+                        self.t(
+                            "Требовать USB для тестового пользователя",
+                            "Require USB for the test user",
+                        ),
+                        self.t(
+                            "Подтвердить после проверки нового SSH-входа [root]",
+                            "Confirm after testing a fresh SSH login [root]",
+                        ),
+                        self.t(
+                            "Восстановить исходное правило [root]",
+                            "Restore the original policy [root]",
+                        ),
+                    ],
+                )?
+                .as_str()
+            {
+                "1" => {
+                    if self.choose(
+                        self.t(
+                            "Выделенная тестовая учётная запись",
+                            "Dedicated test account",
+                        ),
+                        &["usbssh"],
+                    )? == "1"
+                    {
+                        self.preview_managed_policy(DesiredPolicy {
+                            service: Service::Sshd,
+                            self_test_user: "usbssh".into(),
+                            account: vec![AccountGate {
+                                kind: GatePrimitive::UsbGate,
+                                user: "usbssh".into(),
+                            }],
+                            auth: Vec::new(),
+                            local_account: None,
+                        })?;
+                    }
+                }
+                "2" if self.root() => self.confirm_ssh_policy()?,
+                "3" if self.root() => self.restore_managed_stack(Service::Sshd)?,
+                "2" | "3" => self.wait()?,
+                "" | "0" | "b" | "q" | "quit" => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+
+    fn confirm_ssh_policy(&self) -> Result<(), CliError> {
+        let engine = Engine::default();
+        let transactions = match engine.transactions() {
+            Ok(transactions) => transactions,
+            Err(error) => return self.finish(Err(error.to_string())),
+        };
+        let Some(tx) = transactions.iter().rev().find(|tx| {
+            tx.service == Service::Sshd && tx.state == TransactionState::PendingConfirmation
+        }) else {
+            return self.finish(Err(self
+                .t(
+                    "Правило не ожидает подтверждения.",
+                    "No SSH rule is awaiting confirmation.",
+                )
+                .into()));
+        };
+        if self.confirm(self.t(
+            "Подтвердите после проверки нового входа usbssh и независимого доступа через консоль VM. Таймер будет снят.",
+            "Confirm after checking a fresh usbssh login and independent access from the VM console. This cancels the rollback timer.",
+        ), "CONFIRM")? {
+            self.finish(engine.confirm(&tx.id).map(|_| ()).map_err(|error| error.to_string()))?;
+        }
+        Ok(())
+    }
+
     fn preview_managed_policy(&self, policy: DesiredPolicy) -> Result<(), CliError> {
         let engine = Engine::default();
         let prepared = (|| -> Result<_, state::Error> {
@@ -579,19 +657,29 @@ impl Menu {
         if !plan.changes() || !self.root() {
             return self.wait();
         }
-        let message = if policy.service == Service::Test {
-            self.t("Изменится только pam-manager-test. Для применения нужен работающий виртуальный тестовый токен.",
-                   "This changes pam-manager-test only. Applying requires a working virtual test token.")
-        } else {
-            self.t("Изменится только pam-manager-local-account. Приложения, использующие этот сервис, сразу получат новый результат account.",
-                   "This changes only pam-manager-local-account. Applications using it will immediately see the new account result.")
+        let message = match policy.service {
+            Service::Test => self.t("Изменится только pam-manager-test. Для применения нужен работающий виртуальный тестовый токен.",
+                   "This changes pam-manager-test only. Applying requires a working virtual test token."),
+            Service::LocalAccount => self.t("Изменится только pam-manager-local-account. Приложения, использующие этот сервис, сразу получат новый результат account.",
+                   "This changes only pam-manager-local-account. Applications using it will immediately see the new account result."),
+            Service::Sshd => self.t(
+                "Правило для usbssh останется временным до подтверждения. Сохраните доступ к консоли VM и проверьте новое SSH-подключение.",
+                "The usbssh rule is temporary until confirmed. Keep the VM console available and check a fresh SSH connection.",
+            ),
         };
         if self.confirm(message, "APPLY")? {
             self.finish(
                 engine
                     .apply(&plan)
                     .map(|tx| {
-                        println!("{} {}", self.t("Транзакция", "Transaction"), tx.id);
+                        if tx.state == TransactionState::PendingConfirmation {
+                            println!("{}", self.t(
+                                "Правило действует. Без подтверждения исходная конфигурация вернётся автоматически в течение двух минут.",
+                                "The rule is active. Without confirmation the original configuration is restored automatically within two minutes.",
+                            ));
+                        } else {
+                            println!("{} {}", self.t("Транзакция", "Transaction"), tx.id);
+                        }
                     })
                     .map_err(|error| error.to_string()),
             )?;
@@ -621,6 +709,7 @@ impl Menu {
                     | TransactionState::BackedUp
                     | TransactionState::Applied
                     | TransactionState::Validated
+                    | TransactionState::PendingConfirmation
                     | TransactionState::Failed
             )
         });

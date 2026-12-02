@@ -7,6 +7,9 @@ pub mod engine;
 pub(crate) mod filesystem;
 pub mod ssh_block;
 pub(crate) mod ssh_guard;
+pub fn ssh_lab_available() -> bool {
+    ssh_guard::lab_marker().is_ok()
+}
 const LEGACY_STACK: &str =
     "auth required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb auth usb\n";
 const PACKAGED_STACK: &str =
@@ -99,7 +102,7 @@ impl Service {
         match self {
             Self::Test => known_managed_stack(text),
             Self::LocalAccount => matches!(text, LOCAL_ENABLED | LOCAL_PAUSED),
-            Self::Sshd => false,
+            Self::Sshd => ssh_block::render(text).is_ok(),
         }
     }
 }

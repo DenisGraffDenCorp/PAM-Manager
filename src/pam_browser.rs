@@ -158,7 +158,7 @@ pub fn service(root: &SystemRoot, name: &str, tr: Translator) -> Result<(), CliE
 }
 
 fn managed_service(name: &str) -> Option<Service> {
-    [Service::Test, Service::LocalAccount]
+    [Service::Test, Service::LocalAccount, Service::Sshd]
         .into_iter()
         .find(|service| service.name() == name)
 }
@@ -168,7 +168,7 @@ fn manage(service: Service, tr: Translator, color: Color) -> Result<(), CliError
     match service {
         Service::Test => menu.test_policy(),
         Service::LocalAccount => menu.local_account_policy(),
-        Service::Sshd => unreachable!("SSH is outside the service browser's managed actions"),
+        Service::Sshd => menu.ssh_policy(),
     }
 }
 
@@ -194,6 +194,7 @@ fn browse_service(
             .is_real_system()
             .then(|| managed_service(name))
             .flatten()
+            .filter(|service| *service != Service::Sshd || pam_manager::policy::ssh_lab_available())
             .filter(|service| {
                 files
                     .get(name)
@@ -203,13 +204,13 @@ fn browse_service(
         let mut items: Vec<_> = related.iter().map(|name| visible(name)).collect();
         if let Some(service) = editable {
             items.push(
-                if service == Service::Test {
-                    tr.choose("Действия с тестовым стеком", "Test stack actions")
-                } else {
-                    tr.choose(
+                match service {
+                    Service::Test => tr.choose("Действия с тестовым стеком", "Test stack actions"),
+                    Service::LocalAccount => tr.choose(
                         "Действия с проверкой учётных записей",
                         "Local account check actions",
-                    )
+                    ),
+                    Service::Sshd => tr.choose("Изменить правила входа", "Change sign-in rules"),
                 }
                 .into(),
             );
