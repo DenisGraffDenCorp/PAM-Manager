@@ -75,13 +75,14 @@ def run(command, data="", root=True, expected=0):
 
 def console(tag):
     # Эти команды отправляются на виртуальную клавиатуру VBox, вне SSH.
-    command = f'(id -u; ps -t tty1 -o tty=,comm=) > /run/pam-manager-console-{tag}'
+    nonce = secrets.token_hex(6)
+    command = f'(echo {nonce}; id -u; ps -t tty1 -o tty=,comm=) > /run/pam-manager-console-{tag}'
     vbox("controlvm", VM, "keyboardputstring", command)
     vbox("controlvm", VM, "keyboardputscancode", "1c", "9c")
     for _ in range(12):
         response = run(f"cat /run/pam-manager-console-{tag} 2>/dev/null || true")
-        if response.startswith("0\n") and re.search(r"^tty1\s+login\s*$", response, re.M):
-            evidence[f"console_{tag}"] = "root via VirtualBox tty1 login"
+        if response.startswith(f"{nonce}\n0\n") and re.search(r"^tty1\s+sudo\s*$", response, re.M):
+            evidence[f"console_{tag}"] = "root via sudo from VirtualBox tty1"
             return
         time.sleep(0.5)
     raise RuntimeError(f"No root console login evidence: {response!r}")
