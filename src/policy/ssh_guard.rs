@@ -1,6 +1,6 @@
 //! Root-only, absolute subprocesses; systemd timer is armed BEFORE the PAM rename.
 use super::{
-    engine::{trusted_executable, verify_pam_exec_module, Validator},
+    engine::{trusted_executable, verify_pam_exec_module, verify_pam_module, Validator},
     filesystem::Directory,
     hash,
 };
@@ -109,6 +109,7 @@ impl Validator for SshValidator {
         }
         trusted_executable(Path::new(LEGACY_USB_HELPER))?;
         verify_pam_exec_module()?;
+        verify_pam_module("pam_succeed_if.so")?;
         let passwd = String::from_utf8(read_root("/etc/passwd", false, 1024 * 1024)?)?;
         let account_ids = |name: &str| -> Result<(u32, u32), Error> {
             let row = passwd

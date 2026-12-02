@@ -75,9 +75,7 @@ def run(command, data="", root=True, expected=0):
 
 def console(tag):
     # Эти команды отправляются на виртуальную клавиатуру VBox, вне SSH.
-    command = ('(id -u; p=$$; while test "$p" -gt 1; do '
-               'ps -o tty=,comm= -p "$p"; p=$(ps -o ppid= -p "$p"); done) '
-               f'> /run/pam-manager-console-{tag}')
+    command = f'(id -u; ps -t tty1 -o tty=,comm=) > /run/pam-manager-console-{tag}'
     vbox("controlvm", VM, "keyboardputstring", command)
     vbox("controlvm", VM, "keyboardputscancode", "1c", "9c")
     for _ in range(12):
@@ -206,7 +204,7 @@ try:
     preview = menu(entered(card, change) + [0, 0, 0, 0, 0], root=False)
     assert "This action requires root." in preview
     diff = [line.removeprefix("+ ") for line in preview.splitlines() if line.startswith("+ ")]
-    assert len(diff) == 4 and not any(line.startswith("- ") for line in preview.splitlines())
+    assert len(diff) == 5 and not any(line.startswith("- ") for line in preview.splitlines())
     evidence["diff"] = diff
     assert current_file() == original and {t["id"] for t in transactions()} == before_ids
 
@@ -247,6 +245,13 @@ try:
     denied_by_gate(lambda: password_login(target_password, False, "token absent"), "password")
     key_login("pamtest", True, "token absent")
     key_login("pamadmin", True, "token absent")
+    run(f"mv {HELPER} {HELPER}.lab-check")
+    try:
+        key_login("usbssh", False, "helper absent")
+        key_login("pamtest", True, "helper absent")
+        key_login("pamadmin", True, "helper absent")
+    finally:
+        run(f"mv {HELPER}.lab-check {HELPER}")
     console("gated")
     mount(True)
     key_login("usbssh", True, "token restored")

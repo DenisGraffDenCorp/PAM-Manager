@@ -125,7 +125,7 @@ pub(crate) fn verify_pam_exec_module() -> Result<(), Error> {
     verify_pam_module("pam_exec.so")
 }
 
-fn verify_pam_module(name: &str) -> Result<(), Error> {
+pub(crate) fn verify_pam_module(name: &str) -> Result<(), Error> {
     for path in [
         "/usr/lib/x86_64-linux-gnu/security",
         "/usr/lib/aarch64-linux-gnu/security",
@@ -344,11 +344,13 @@ impl Engine {
         if hash(&original) != before.hash {
             return Err("backup hash mismatch; refusing restore".into());
         }
-        if t.service == Service::Sshd {
-            let rendered = super::ssh_block::render(std::str::from_utf8(&original)?)?;
-            if hash(rendered.as_bytes()) != t.after_hash {
-                return Err("SSH manifest does not preserve the original stack".into());
-            }
+        if t.service == Service::Sshd
+            && !super::ssh_block::matches_rendered_hash(
+                std::str::from_utf8(&original)?,
+                &t.after_hash,
+            )
+        {
+            return Err("SSH manifest does not preserve the original stack".into());
         }
         Ok(original)
     }

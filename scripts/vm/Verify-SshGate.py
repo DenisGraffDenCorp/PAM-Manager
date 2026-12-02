@@ -50,7 +50,7 @@ try:
  mounted(True);ssh('pamtest');ssh('pamadmin');ssh('usbssh');run('/usr/sbin/sshd -t')
  expected=json.loads((setup/'ssh-security-before.json').read_text());assert sha()==expected['/etc/pam.d/sshd']
  p=plans();assert p['service']=='sshd'and p['managed_user']=='usbssh'and p['pam_type']=='account';assert p['removed']==[]
- original=run('/usr/bin/cat /etc/pam.d/sshd')[1].decode();block='# BEGIN PAM MANAGER SSH USB GATE\n# Managed user: usbssh; PAM phase: account\naccount required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb account ssh-usb\n# END PAM MANAGER SSH USB GATE\n';assert p['desired'].replace(block,'',1)==original;evidence['plan']=p
+ original=run('/usr/bin/cat /etc/pam.d/sshd')[1].decode();block='# BEGIN PAM MANAGER SSH USB GATE\n# Managed user: usbssh; PAM phase: account\naccount [success=1 default=ignore] pam_succeed_if.so quiet user != usbssh\naccount required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb account ssh-usb\n# END PAM MANAGER SSH USB GATE\n';assert p['desired'].replace(block,'',1)==original;evidence['plan']=p
  # Before any change, helper owner/existence prerequisites must reject with zero transactions.
  ids={t['id']for t in txs()}
  run('/usr/bin/chown pamtest:pamtest '+helper)

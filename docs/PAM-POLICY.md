@@ -223,8 +223,9 @@ restoration. It generates the policy and selects the transaction internally.
 
 The fixed account gate uses the root-owned `ssh-gate.toml` binding to the
 `usbssh` account's registered virtual token. The
-renderer inserts one block at the Debian account anchor and preserves the other
-bytes of the PAM stack. Apply requires a fresh pinned loopback `pamtest` SSH
+renderer checks the Debian account anchors and prefixes one managed block,
+preserving all original bytes. PAM skips the USB helper for other users.
+Apply requires a fresh pinned loopback `pamtest` SSH
 login, a valid token, a valid `sshd` configuration and installed test binaries.
 Provision the root-owned `/etc/pam-manager-ssh-lab-vm` marker with the line
 `pam-manager-sshd-vm-v1` only after taking a VM snapshot and verifying console
