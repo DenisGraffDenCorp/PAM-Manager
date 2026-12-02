@@ -89,3 +89,19 @@ fn zero_from_linked_configuration_returns_to_starting_file() {
     let (_, after_common) = after_lightdm.split_once(common).expect(&output);
     assert!(ok && after_common.contains(lightdm), "{output}");
 }
+
+#[test]
+fn unprivileged_token_list_explains_the_protected_store_and_scoped_sudo_command() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let (ok, output) = run("/", "en", &["usb", "list"], None);
+    assert!(!ok && output.contains("protected store"), "{output}");
+    assert!(output.contains("sudo pam-manager usb list"), "{output}");
+    let (ok, menu) = run("/", "ru", &[], Some("4\n2\n1\n0\n0\n0\n0\n"));
+    assert!(
+        ok && menu.contains("защищёнными данными проверки токенов"),
+        "{menu}"
+    );
+    assert!(menu.contains("sudo pam-manager usb list"), "{menu}");
+}
