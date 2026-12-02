@@ -92,7 +92,13 @@ verify_install "$new" "$new_version"
 rm -- "$work/cargo/bin/pam-manager"
 [[ $(PATH="$work/cargo/bin:/usr/bin" command -v pam-manager) == /usr/bin/pam-manager ]]
 
-printf '5\n4\nb\nb\n8\nb\n9\nb\n0\n' | \
+printf '0\n' | runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color > "$work/main"
+if grep -q 'Manage PAM' "$work/main"; then
+  keys='6\n6\n0\n0\n5\n0\n4\n2\n0\n0\n0\n'
+else
+  keys='5\n4\nb\nb\n8\nb\n9\nb\n0\n'
+fi
+printf '%b' "$keys" | \
   runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color > "$work/menus"
 for label in 'Transactions and recovery status' 'SSH notifications' 'USB tokens [root]'; do
   grep -Fq -- "$label" "$work/menus"

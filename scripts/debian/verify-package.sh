@@ -116,7 +116,17 @@ install -m600 /usr/share/doc/pam-manager/examples/pam-manager-test-policy.toml "
 /usr/bin/pam-manager --lang en pam plan --policy "$policy_dir/test.toml" --json > "$tmp/plan"
 grep -q '/usr/lib/pam-manager/pam-manager-usb' "$tmp/plan"
 [[ ! -e /etc/pam.d/pam-manager-test ]]
-runuser -u nobody -- /usr/bin/pam-manager --lang en update | tee "$tmp/update"
+for attempt in 1 2 3; do
+  if runuser -u nobody -- /usr/bin/pam-manager --lang en update > "$tmp/update" 2>&1; then
+    break
+  fi
+  cat "$tmp/update"
+  if ! grep -Fq 'GitHub HTTPS request failed' "$tmp/update" || [[ $attempt == 3 ]]; then
+    exit 1
+  fi
+  sleep "$((attempt * 2))"
+done
+cat "$tmp/update"
 grep -q 'Installed via: apt/dpkg' "$tmp/update"
 snapshot | cmp - "$tmp/before"
 apt-get install -y --reinstall --no-install-recommends "$new"

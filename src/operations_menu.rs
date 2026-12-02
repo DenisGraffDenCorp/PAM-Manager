@@ -552,19 +552,26 @@ impl Menu {
 
     fn restore_test_stack(&self) -> Result<(), CliError> {
         let engine = Engine::default();
+        let current = match pam_manager::services::read_service_file(
+            &pam_manager::paths::SystemRoot::real_system(),
+            Service::Test.name(),
+        ) {
+            Ok(file) => pam_manager::policy::hash(file.text.as_bytes()),
+            Err(error) => return self.finish(Err(error.to_string())),
+        };
         let transactions = match engine.transactions() {
             Ok(transactions) => transactions,
             Err(error) => return self.finish(Err(error.to_string())),
         };
-        let Some(tx) = transactions
-            .iter()
-            .rev()
-            .find(|tx| tx.service == Service::Test && tx.state == TransactionState::Committed)
-        else {
+        let Some(tx) = transactions.iter().rev().find(|tx| {
+            tx.service == Service::Test
+                && tx.state == TransactionState::Committed
+                && tx.after_hash == current
+        }) else {
             return self.finish(Err(self
                 .t(
-                    "Нет завершённой тестовой транзакции.",
-                    "No committed test transaction.",
+                    "Нет завершённой тестовой транзакции для текущего файла.",
+                    "No committed test transaction matches the current file.",
                 )
                 .into()));
         };
