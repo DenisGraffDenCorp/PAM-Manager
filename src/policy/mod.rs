@@ -9,31 +9,56 @@ pub mod ssh_block;
 pub(crate) mod ssh_guard;
 const LEGACY_STACK: &str =
     "auth required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb auth usb\n";
-const LEGACY_DESIRED: &str = "# PAM Manager: TEST SERVICE ONLY; managed USB authentication\nauth required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb auth usb\n";
 const PACKAGED_STACK: &str =
     "auth required pam_exec.so seteuid /usr/lib/pam-manager/pam-manager-usb auth usb\n";
-const PACKAGED_DESIRED: &str = "# PAM Manager: TEST SERVICE ONLY; managed USB authentication\nauth required pam_exec.so seteuid /usr/lib/pam-manager/pam-manager-usb auth usb\n";
+macro_rules! test_stack {
+    ($helper:literal, $control:literal, $option:literal) => {
+        concat!(
+            "# PAM Manager: TEST SERVICE ONLY; managed USB authentication\n",
+            "auth ",
+            $control,
+            " pam_exec.so seteuid ",
+            $option,
+            $helper,
+            " auth usb\n"
+        )
+    };
+}
+macro_rules! test_stacks {
+    ($helper:literal) => {
+        [
+            test_stack!($helper, "required", ""),
+            test_stack!($helper, "required", "quiet "),
+            test_stack!($helper, "requisite", ""),
+            test_stack!($helper, "requisite", "quiet "),
+        ]
+    };
+}
+const TEST_STACKS: [[&str; 4]; 2] = [
+    test_stacks!("/usr/local/libexec/pam-manager-usb"),
+    test_stacks!("/usr/lib/pam-manager/pam-manager-usb"),
+];
+const LAYOUT: usize = if cfg!(feature = "system-package") {
+    1
+} else {
+    0
+};
 pub const STACK: &str = if cfg!(feature = "system-package") {
     PACKAGED_STACK
 } else {
     LEGACY_STACK
 };
-pub const DESIRED: &str = if cfg!(feature = "system-package") {
-    PACKAGED_DESIRED
-} else {
-    LEGACY_DESIRED
-};
+pub const DESIRED: &str = TEST_STACKS[LAYOUT][0];
 
 fn known_managed_stack(stack: &str) -> bool {
-    matches!(
-        stack,
-        LEGACY_STACK | LEGACY_DESIRED | PACKAGED_STACK | PACKAGED_DESIRED
-    )
+    matches!(stack, LEGACY_STACK | PACKAGED_STACK)
+        || TEST_STACKS.iter().flatten().any(|known| *known == stack)
 }
 
 fn known_rendered_hash(value: &str) -> bool {
-    [LEGACY_DESIRED, PACKAGED_DESIRED]
+    TEST_STACKS
         .iter()
+        .flatten()
         .any(|stack| hash(stack.as_bytes()) == value)
 }
 pub const LIMIT: usize = 16384;
@@ -74,6 +99,8 @@ pub struct Auth {
     #[serde(rename = "type")]
     pub kind: Primitive,
     pub control: Control,
+    #[serde(default)]
+    pub quiet: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +123,7 @@ pub enum Primitive {
 #[serde(rename_all = "snake_case")]
 pub enum Control {
     Required,
+    Requisite,
 }
 impl DesiredPolicy {
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
@@ -124,14 +152,22 @@ impl DesiredPolicy {
                 Ok(())
             }
             _ => Err(
-                "only one required USB test primitive or usbssh scoped SSH account gate is allowed"
-                    .into(),
+                "only one USB test primitive or usbssh scoped SSH account gate is allowed".into(),
             ),
         }
     }
     pub fn render(&self) -> &'static str {
         match self.service {
-            Service::Test => DESIRED,
+            Service::Test => self.auth.first().map_or(DESIRED, |auth| {
+                // Единственная auth-запись по-прежнему обязательна. quiet
+                // скрывает сообщение об отказе, а запись в журнале сохраняется.
+                let control = if matches!(auth.control, Control::Required) {
+                    0
+                } else {
+                    2
+                };
+                TEST_STACKS[LAYOUT][control + usize::from(auth.quiet)]
+            }),
             Service::Sshd => ssh_block::BLOCK,
         }
     }

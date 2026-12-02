@@ -36,6 +36,7 @@ impl Fixture {
             auth: vec![Auth {
                 kind: Primitive::UsbAuth,
                 control: Control::Required,
+                quiet: false,
             }],
         }
     }
@@ -77,6 +78,18 @@ fn parser_renderer() {
     let p = DesiredPolicy::parse(source().as_bytes()).unwrap();
     assert_eq!(p.render(), DESIRED);
     assert_eq!(p.service.path(), "/etc/pam.d/pam-manager-test");
+}
+
+#[test]
+fn parser_accepts_only_the_supported_control_and_quiet_option() {
+    let updated = source().replace("required", "requisite") + "quiet=true\n";
+    let policy = DesiredPolicy::parse(updated.as_bytes()).unwrap();
+    assert!(policy
+        .render()
+        .contains("auth requisite pam_exec.so seteuid quiet "));
+    assert!(crate::policy::known_managed_stack(policy.render()));
+    assert!(known_rendered_hash(&hash(policy.render().as_bytes())));
+    assert!(DesiredPolicy::parse((updated + "quiet_log=true\n").as_bytes()).is_err());
 }
 #[test]
 fn parser_attacks() {

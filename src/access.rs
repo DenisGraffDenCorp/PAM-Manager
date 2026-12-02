@@ -215,6 +215,7 @@ mod tests {
             home: "/home/alice".into(),
             shell: "/bin/bash".into(),
             groups: vec!["alice".into()],
+            supplementary_groups: Vec::new(),
             category: UserCategory::RegularUidRange,
             shell_listed: Some(true),
         }

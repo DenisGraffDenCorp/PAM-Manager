@@ -89,7 +89,13 @@ install -d "$tmp/display$multiarch"
 cp -a "$multiarch/security" "$tmp/display$multiarch/"
 runuser -u nobody -- /usr/bin/pam-manager --root "$tmp/display" --lang en service lightdm > "$tmp/lightdm"
 grep -q lightdm "$tmp/lightdm"
-printf '8\nb\n9\nb\n5\n4\nb\nb\nq\n' |
+printf '0\n' | runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color > "$tmp/main"
+if grep -q 'Manage PAM' "$tmp/main"; then
+  keys='5\n0\n4\n2\n0\n0\n6\n6\n0\n0\n0\n'
+else
+  keys='8\nb\n9\nb\n5\n4\nb\nb\nq\n'
+fi
+printf '%b' "$keys" |
   runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color > "$tmp/menu"
 grep -q 'Live events' "$tmp/menu"
 grep -q 'USB tokens' "$tmp/menu"

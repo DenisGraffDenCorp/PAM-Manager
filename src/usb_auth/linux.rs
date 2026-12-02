@@ -11,6 +11,24 @@ pub struct Mount {
     pub fs: String,
     pub source: String,
 }
+#[derive(Clone, Copy, Debug)]
+pub enum MediumError {
+    NotMounted,
+    Unsupported,
+    Unsafe,
+}
+
+impl std::fmt::Display for MediumError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::NotMounted => "token medium is not mounted",
+            Self::Unsupported => "medium is not removable USB",
+            Self::Unsafe => "token mount ownership/mode/device unsafe",
+        })
+    }
+}
+
+impl std::error::Error for MediumError {}
 fn unescape(value: &str) -> Option<String> {
     let result = value.replace("\\040", " ").replace("\\134", "\\");
     (!result.contains('\\') && !result.chars().any(char::is_control)).then_some(result)
@@ -77,18 +95,16 @@ fn small_text(path: &Path) -> Result<String, Error> {
 }
 pub fn medium(path: &Path, virtual_medium: bool) -> Result<Mount, Error> {
     if !safe_mount(path) {
-        return Err("unsafe token mount path".into());
+        return Err(MediumError::Unsafe.into());
     }
-    let dir = directory(path, false)?;
     let mount = mounts()?
         .into_iter()
         .find(|m| m.path == path)
-        .ok_or("token medium is not mounted")?;
+        .ok_or(MediumError::NotMounted)?;
     if !approved(&mount, virtual_medium) {
-        return Err(
-            "medium is not removable USB (virtual loop requires explicit test flag)".into(),
-        );
+        return Err(MediumError::Unsupported.into());
     }
+    let dir = directory(path, false)?;
     let meta = dir.metadata()?;
     let device = format!(
         "{}:{}",
@@ -96,7 +112,7 @@ pub fn medium(path: &Path, virtual_medium: bool) -> Result<Mount, Error> {
         rustix::fs::minor(meta.dev())
     );
     if device != mount.device || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
-        return Err("token mount ownership/mode/device unsafe".into());
+        return Err(MediumError::Unsafe.into());
     }
     Ok(mount)
 }

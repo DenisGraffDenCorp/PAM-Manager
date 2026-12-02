@@ -1,0 +1,78 @@
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+fn run(root: &str, language: &str, args: &[&str], input: Option<&str>) -> (bool, String) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(root);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pam-manager"))
+        .args(["--lang", language, "--no-color", "--root"])
+        .arg(root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Some(input) = input {
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap()
+    );
+    (output.status.success(), text)
+}
+
+#[test]
+fn startup_and_exit_do_not_read_any_system_inventory() {
+    for (language, title) in [("ru", "1  Управление PAM"), ("en", "1  Manage PAM")] {
+        let (ok, output) = run("tests/missing-root", language, &[], Some("0\n"));
+        assert!(ok && output.contains(title), "{output}");
+    }
+}
+
+#[test]
+fn service_output_includes_raw_numbered_lines_and_related_modules() {
+    let (ok, output) = run("tests/kaliroot", "en", &["service", "lightdm"], None);
+    assert!(ok, "{output}");
+    let fixture = include_str!("kaliroot/etc/pam.d/lightdm");
+    for (index, line) in fixture.lines().enumerate() {
+        assert!(
+            output.contains(&format!("{:>4} | {line}", index + 1)),
+            "{output}"
+        );
+    }
+    assert!(output.contains("lightdm:1  @include"), "{output}");
+    assert!(
+        output.contains("common-auth") && output.contains("pam_unix.so"),
+        "{output}"
+    );
+
+    let (ok, output) = run(
+        "tests/testroot",
+        "ru",
+        &["service", "custom_unknown_service"],
+        None,
+    );
+    assert!(
+        ok && output.contains("1 | auth required pam_device.so"),
+        "{output}"
+    );
+    assert!(!run("tests/kaliroot", "en", &["service", "../passwd"], None).0);
+}
+
+#[test]
+fn module_view_includes_originating_service_and_arguments() {
+    let (ok, output) = run("tests/kaliroot", "en", &["module", "pam_unix.so"], None);
+    assert!(ok && output.contains("lightdm → common-auth"), "{output}");
+    assert!(output.contains("/usr/lib/"), "{output}");
+    let (ok, output) = run("tests/testroot", "en", &["module", "pam_unix.so"], None);
+    assert!(ok && output.contains("try_first_pass"), "{output}");
+}

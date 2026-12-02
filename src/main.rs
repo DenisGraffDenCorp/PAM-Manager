@@ -4,6 +4,7 @@ mod cli;
 mod device_views;
 mod event_views;
 mod operations_menu;
+mod pam_browser;
 mod policy_views;
 mod preferences;
 mod render;

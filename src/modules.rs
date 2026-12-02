@@ -68,7 +68,7 @@ pub fn read_modules(
     Ok(modules)
 }
 
-fn discover_module_files(root: &SystemRoot) -> Result<Vec<PathBuf>> {
+pub fn discover_module_files(root: &SystemRoot) -> Result<Vec<PathBuf>> {
     let directories = root.module_dirs();
     let mut files = Vec::new();
     let mut canonical_seen = BTreeSet::new();

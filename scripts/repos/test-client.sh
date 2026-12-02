@@ -34,7 +34,12 @@ app() {
   /usr/bin/pam-manager --lang en status > "$tmp/status"
   grep -q 'Status' "$tmp/status"
   [[ $1 != v0.2.0 ]] || return 0
-  printf '8\nb\nq\n' | /usr/bin/pam-manager --lang en --no-color > "$tmp/menu"
+  printf '0\n' | /usr/bin/pam-manager --lang en --no-color > "$tmp/main"
+  if grep -q 'Manage PAM' "$tmp/main"; then
+    printf '5\n0\n0\n'
+  else
+    printf '8\nb\nq\n'
+  fi | /usr/bin/pam-manager --lang en --no-color > "$tmp/menu"
   grep -q 'Live events' "$tmp/menu"
 }
 expected_failure() {

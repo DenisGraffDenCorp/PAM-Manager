@@ -23,7 +23,8 @@ pub fn read_users(root: &SystemRoot) -> Result<(UidRanges, Vec<UserInfo>)> {
         .lines()
         .filter_map(parse_passwd_line)
         .map(|mut user| {
-            user.groups = groups_for_user(&groups, &user.username, user.primary_gid);
+            (user.groups, user.supplementary_groups) =
+                groups_for_user(&groups, &user.username, user.primary_gid);
             user.primary_group = groups
                 .iter()
                 .find(|(_, group)| group.gid == user.primary_gid)
@@ -118,6 +119,7 @@ fn parse_passwd_line(line: &str) -> Option<UserInfo> {
         home: fields[5].to_owned(),
         shell: fields[6].to_owned(),
         groups: Vec::new(),
+        supplementary_groups: Vec::new(),
         category: UserCategory::OutsideConfiguredRanges,
         shell_listed: None,
     })
@@ -148,16 +150,22 @@ fn parse_groups(contents: &str) -> BTreeMap<String, Group> {
         .collect()
 }
 
-fn groups_for_user(groups: &BTreeMap<String, Group>, username: &str, gid: u32) -> Vec<String> {
-    groups
-        .iter()
-        .filter(|(_, group)| {
-            group.gid == gid || group.members.iter().any(|member| member == username)
-        })
-        .map(|(name, _)| name.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+fn groups_for_user(
+    groups: &BTreeMap<String, Group>,
+    username: &str,
+    gid: u32,
+) -> (Vec<String>, Vec<String>) {
+    let mut all = Vec::new();
+    let mut supplementary = Vec::new();
+    for (name, group) in groups {
+        if group.gid == gid {
+            all.push(name.clone());
+        } else if group.members.iter().any(|member| member == username) {
+            all.push(name.clone());
+            supplementary.push(name.clone());
+        }
+    }
+    (all, supplementary)
 }
 
 #[cfg(test)]

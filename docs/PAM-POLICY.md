@@ -18,7 +18,9 @@ type = "usb_auth"
 control = "required"
 ```
 
-Exactly one required USB primitive is accepted. Unknown fields, duplicate entries,
+Exactly one USB primitive is accepted. Its control is `required` or `requisite`.
+The optional boolean `quiet` defaults to false and suppresses only the PAM
+conversation message for the helper's failure. Unknown fields, duplicate entries,
 other controls/modules, executables, arguments and paths fail parsing. UTF-8 TOML
 is limited to 16 KiB. The renderer supplies a fixed TEST SERVICE ONLY comment and
 a `pam_exec.so seteuid` entry. The Arch and Debian packages renders

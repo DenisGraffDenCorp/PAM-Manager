@@ -1,5 +1,6 @@
 use crate::device_views;
 use crate::event_views::{self, EventOptions};
+use crate::pam_browser;
 use crate::preferences::PreferenceStore;
 use crate::render::{table, Color, Column};
 use crate::runtime_views::{self, RuntimeCommand};
@@ -7,7 +8,7 @@ use crate::usb_views::{self, UsbCommand};
 use pam_manager::analysis::analyze;
 use pam_manager::devices::{collect_devices, refresh_device};
 use pam_manager::locale::{Language, Translator};
-use pam_manager::metadata::{source, MetadataScope};
+use pam_manager::metadata::MetadataScope;
 use pam_manager::model::*;
 use pam_manager::modules::PROJECT_MODULES;
 use pam_manager::paths::SystemRoot;
@@ -167,67 +168,33 @@ pub fn run(args: Vec<String>) -> Result<(), CliError> {
         );
         return Ok(());
     }
-    let analysis = analyze(&root).map_err(|error| read_error(language, error))?;
     match options.command {
-        Command::Interactive => interactive(&analysis, &root, language, color, &preferences),
-        Command::Status => {
-            println!(
-                "{}",
-                status_view(
-                    &analysis,
-                    collect_devices(&root).ok().map(|value| value.devices.len()),
-                    translator,
-                    color
-                )
-            );
-            Ok(())
-        }
+        Command::Interactive => interactive(&root, language, color, &preferences),
+        Command::Services => pam_browser::list_services(&root, translator),
+        Command::Service(name) => pam_browser::service(&root, &name, translator),
+        Command::Modules => pam_browser::list_modules(&root, translator),
+        Command::Module(name) => pam_browser::module(&root, &name, translator),
         Command::Users(all) => {
-            println!("{}", users_view(&analysis, all, false, translator));
+            let (_, users) = pam_manager::users::read_users(&root)
+                .map_err(|error| read_error(language, error))?;
+            println!("{}", users_view(&users, all, false, translator));
             Ok(())
         }
-        Command::Access => {
-            println!("{}", access_view(&analysis, translator));
-            Ok(())
-        }
-        Command::Modules => {
-            println!("{}", modules_view(&analysis, false, translator, color));
-            Ok(())
-        }
-        Command::Module(name) => {
-            let module = analysis
-                .modules
-                .iter()
-                .find(|value| value.name == name)
-                .ok_or_else(|| {
-                    CliError::new(
-                        language,
-                        translator.choose("PAM-модуль не найден", "PAM module not found"),
+        Command::Status | Command::Access => {
+            let analysis = analyze(&root).map_err(|error| read_error(language, error))?;
+            if options.command == Command::Access {
+                println!("{}", access_view(&analysis, translator));
+            } else {
+                println!(
+                    "{}",
+                    status_view(
+                        &analysis,
+                        collect_devices(&root).ok().map(|value| value.devices.len()),
+                        translator,
+                        color
                     )
-                })?;
-            println!("{}", module_detail(module, &analysis, translator, color));
-            Ok(())
-        }
-        Command::Services => {
-            println!("{}", services_view(&analysis, false, translator, color));
-            Ok(())
-        }
-        Command::Service(name) => {
-            let service = analysis
-                .services
-                .configurations
-                .iter()
-                .find(|value| value.name == name)
-                .ok_or_else(|| {
-                    CliError::new(
-                        language,
-                        translator.choose(
-                            "конфигурация входа не найдена",
-                            "sign-in configuration not found",
-                        ),
-                    )
-                })?;
-            println!("{}", service_detail(service, &analysis, translator, color));
+                );
+            }
             Ok(())
         }
         _ => unreachable!(),
@@ -340,7 +307,6 @@ fn parse_args(args: Vec<String>, language: Language) -> Result<Options, CliError
 }
 
 fn interactive(
-    analysis: &PamAnalysis,
     root: &SystemRoot,
     initial_language: Language,
     color: Color,
@@ -349,44 +315,34 @@ fn interactive(
     let mut language = initial_language;
     loop {
         let tr = Translator::new(language);
+        let menu = crate::operations_menu::Menu { tr, color };
         separate_screen();
         println!("{}", main_menu(tr));
         let choice = normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), language)?;
-        match choice.as_str() {
-            "1" => pause_view(
-                &status_view(
-                    analysis,
-                    collect_devices(root).ok().map(|value| value.devices.len()),
-                    tr,
-                    color,
+        let result = match choice.as_str() {
+            "1" => pam_browser::services_menu(root, tr, color),
+            "2" => pam_browser::modules_menu(root, tr, color),
+            "3" => interactive_users(root, tr),
+            "4" => usb_menu(root, tr, color),
+            "5" if root.is_real_system() => menu.activity().map(|_| ()),
+            "5" => pause_view(
+                tr.choose(
+                    "Журнал доступен для текущей системы.",
+                    "Journal access requires the running system.",
                 ),
                 language,
-            )?,
-            "2" => {
-                if interactive_users(analysis, tr)? {
-                    return Ok(());
-                }
-            }
-            "3" => pause_view(&access_view(analysis, tr), language)?,
-            "4" => {
-                if interactive_devices(root, tr)? {
-                    return Ok(());
-                }
-            }
-            "5" => {
-                if interactive_pam(analysis, root, tr, color)? {
-                    return Ok(());
-                }
-            }
-            "6" => {
-                separate_screen();
+            ),
+            "6" => tools_menu(root, tr, color),
+            "7" => {
                 println!("{}", tr.language_menu());
-                match normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), language)?
-                    .as_str()
+                match normalized_prompt(
+                    tr.choose("Выберите язык: ", "Select a language: "),
+                    language,
+                )?
+                .as_str()
                 {
                     "1" => language = Language::Russian,
                     "2" => language = Language::English,
-                    "0" | "q" | "quit" => return Ok(()),
                     _ => continue,
                 }
                 if preferences.save(language).is_err() {
@@ -396,30 +352,95 @@ fn interactive(
                             .choose("Не удалось сохранить язык.", "Could not save language.")
                     );
                 }
+                Ok(())
             }
-            "7" => interactive_update(tr)?,
-            "8" | "9" => {
-                if root.resolve("/") != std::path::Path::new("/") {
-                    pause_view(
-                        tr.choose(
-                            "Операции доступны для текущей системы.",
-                            "Operations require the running system.",
-                        ),
-                        language,
-                    )?;
-                    continue;
-                }
-                let menu = crate::operations_menu::Menu { tr, color };
-                let exit = if choice == "8" {
-                    menu.activity()?
-                } else {
-                    menu.tokens()?
-                };
-                if exit {
-                    return Ok(());
-                }
-            }
+            "8" => interactive_update(tr),
             "0" | "q" | "quit" => return Ok(()),
+            _ => continue,
+        };
+        if let Err(error) = result {
+            pause_view(&error.to_string(), language)?;
+        }
+    }
+}
+
+fn simple_menu(tr: Translator, entries: &[&str]) -> Result<String, CliError> {
+    for (index, label) in entries.iter().enumerate() {
+        println!("  {}  {label}", index + 1);
+    }
+    println!("  0  {}", tr.choose("Назад", "Back"));
+    normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), tr.language())
+}
+
+fn usb_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(), CliError> {
+    let entries = [
+        tr.choose("Подключённые USB-носители", "Connected USB storage"),
+        tr.choose("USB-токены", "USB tokens"),
+    ];
+    loop {
+        println!(
+            "\n{}",
+            tr.choose("USB-аутентификация", "USB authentication")
+        );
+        let entries = if root.is_real_system() {
+            &entries[..]
+        } else {
+            &entries[..1]
+        };
+        match simple_menu(tr, entries)?.as_str() {
+            "1" => {
+                interactive_devices(root, tr)?;
+            }
+            "2" if root.is_real_system() => {
+                (crate::operations_menu::Menu { tr, color }).tokens()?;
+            }
+            "0" | "" | "b" | "q" | "quit" => return Ok(()),
+            _ => {}
+        }
+    }
+}
+
+fn tools_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(), CliError> {
+    let entries = [
+        tr.choose("Статус системы", "System status"),
+        tr.choose("Диагностика PAM", "PAM diagnostics"),
+        tr.choose("Способы входа", "Sign-in methods"),
+        tr.choose("Инвентаризация модулей", "Module inventory"),
+        tr.choose("Инвентаризация конфигураций", "Configuration inventory"),
+        tr.choose("Транзакции и TOML policy", "Transactions and TOML policy"),
+    ];
+    let entries = if root.is_real_system() {
+        &entries[..]
+    } else {
+        &entries[..5]
+    };
+    loop {
+        println!(
+            "\n{}",
+            tr.choose("Дополнительные инструменты", "Additional tools")
+        );
+        let option = simple_menu(tr, entries)?;
+        match option.as_str() {
+            "0" | "" | "b" | "q" | "quit" => return Ok(()),
+            "6" if root.is_real_system() => {
+                (crate::operations_menu::Menu { tr, color }).policy()?;
+            }
+            "1" | "2" | "3" | "4" | "5" => {
+                let analysis = analyze(root).map_err(|error| read_error(tr.language(), error))?;
+                let view = match option.as_str() {
+                    "1" => status_view(
+                        &analysis,
+                        collect_devices(root).ok().map(|data| data.devices.len()),
+                        tr,
+                        color,
+                    ),
+                    "2" => configuration_check_view(&analysis, tr, color),
+                    "3" => access_view(&analysis, tr),
+                    "4" => modules_view(&analysis, false, tr, color),
+                    _ => services_view(&analysis, false, tr, color),
+                };
+                pause_view(&view, tr.language())?;
+            }
             _ => {}
         }
     }
@@ -435,10 +456,7 @@ fn interactive_update(tr: Translator) -> Result<(), CliError> {
                 if let Err(error) = run_update(tr) {
                     println!("{error}");
                 }
-                let _ = prompt(
-                    tr.choose("Enter — назад: ", "Enter — back: "),
-                    tr.language(),
-                )?;
+                let _ = prompt(tr.choose("0 — назад: ", "0 — back: "), tr.language())?;
             }
             "" | "b" | "0" | "q" | "quit" => return Ok(()),
             _ => {}
@@ -534,7 +552,7 @@ fn run_update(tr: Translator) -> Result<(), CliError> {
 
 fn update_view(tr: Translator) -> String {
     format!(
-        "{}\n{}\n\n{}: {}\n\n  1  {}\n  Enter/b  {}",
+        "{}\n{}\n\n{}: {}\n\n  1  {}\n  0  {}",
         tr.choose("Обновление", "Update"),
         line(),
         tr.choose("Текущая версия", "Current version"),
@@ -544,20 +562,22 @@ fn update_view(tr: Translator) -> String {
     )
 }
 
-fn interactive_users(analysis: &PamAnalysis, tr: Translator) -> Result<bool, CliError> {
+fn interactive_users(root: &SystemRoot, tr: Translator) -> Result<(), CliError> {
+    let (_, users) =
+        pam_manager::users::read_users(root).map_err(|error| read_error(tr.language(), error))?;
     let mut all = false;
     loop {
         separate_screen();
-        println!("{}", users_view(analysis, all, true, tr));
+        println!("{}", users_view(&users, all, true, tr));
         let prompt = if all {
             tr.choose(
-                "Номер, a — обычные, Enter/b — назад: ",
-                "Number, a regular, Enter/b — back: ",
+                "Номер, a — обычные, 0 — назад: ",
+                "Number, a — regular, 0 — back: ",
             )
         } else {
             tr.choose(
-                "Номер, a — системные, Enter/b — назад: ",
-                "Number, a system accounts, Enter/b — back: ",
+                "Номер, a — системные, 0 — назад: ",
+                "Number, a — system accounts, 0 — back: ",
             )
         };
         let selection = normalized_prompt(prompt, tr.language())?;
@@ -566,14 +586,13 @@ fn interactive_users(analysis: &PamAnalysis, tr: Translator) -> Result<bool, Cli
                 all = !all;
                 continue;
             }
-            "" | "b" => return Ok(false),
-            "0" | "q" | "quit" => return Ok(true),
+            "" | "0" | "b" | "q" | "quit" => return Ok(()),
             _ => {}
         }
-        let users = selected_users(analysis, all);
+        let users = selected_users(&users, all);
         if let Ok(index) = selection.parse::<usize>() {
             if let Some(user) = users.get(index.saturating_sub(1)) {
-                pause_view(&user_detail(user, analysis, tr), tr.language())?;
+                pause_view(&user_detail(user, tr), tr.language())?;
             }
         }
     }
@@ -589,8 +608,8 @@ fn interactive_devices(root: &SystemRoot, tr: Translator) -> Result<bool, CliErr
         );
         let selection = normalized_prompt(
             tr.choose(
-                "Номер, r — обновить, Enter/b — назад: ",
-                "Number, r refresh, Enter/b — back: ",
+                "Номер, r — обновить, 0 — назад: ",
+                "Number, r — refresh, 0 — back: ",
             ),
             tr.language(),
         )?;
@@ -616,113 +635,6 @@ fn interactive_devices(root: &SystemRoot, tr: Translator) -> Result<bool, CliErr
                         )
                     ),
                 }
-            }
-        }
-    }
-}
-
-fn interactive_pam(
-    analysis: &PamAnalysis,
-    root: &SystemRoot,
-    tr: Translator,
-    color: Color,
-) -> Result<bool, CliError> {
-    loop {
-        separate_screen();
-        println!("{}", pam_menu(tr));
-        match normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), tr.language())?.as_str()
-        {
-            "1" => {
-                if interactive_modules(analysis, tr, color)? {
-                    return Ok(true);
-                }
-            }
-            "2" => {
-                if interactive_services(analysis, tr, color)? {
-                    return Ok(true);
-                }
-            }
-            "3" => pause_view(
-                &configuration_check_view(analysis, tr, color),
-                tr.language(),
-            )?,
-            "4" => {
-                if root.resolve("/") != std::path::Path::new("/") {
-                    pause_view(
-                        tr.choose(
-                            "Операции доступны для текущей системы.",
-                            "Operations require the running system.",
-                        ),
-                        tr.language(),
-                    )?;
-                } else if (crate::operations_menu::Menu { tr, color }).policy()? {
-                    return Ok(true);
-                }
-            }
-            "" | "b" => return Ok(false),
-            "0" | "q" | "quit" => return Ok(true),
-            _ => {}
-        }
-    }
-}
-
-fn interactive_modules(
-    analysis: &PamAnalysis,
-    tr: Translator,
-    color: Color,
-) -> Result<bool, CliError> {
-    loop {
-        separate_screen();
-        println!("{}", modules_view(analysis, true, tr, color));
-        let value = normalized_prompt(
-            tr.choose(
-                "Номер модуля, Enter/b — назад: ",
-                "Module number, Enter/b — back: ",
-            ),
-            tr.language(),
-        )?;
-        if matches!(value.as_str(), "" | "b") {
-            return Ok(false);
-        }
-        if matches!(value.as_str(), "0" | "q" | "quit") {
-            return Ok(true);
-        }
-        if let Ok(index) = value.parse::<usize>() {
-            if let Some(module) = analysis.modules.get(index.saturating_sub(1)) {
-                pause_view(&module_detail(module, analysis, tr, color), tr.language())?;
-            }
-        }
-    }
-}
-
-fn interactive_services(
-    analysis: &PamAnalysis,
-    tr: Translator,
-    color: Color,
-) -> Result<bool, CliError> {
-    loop {
-        separate_screen();
-        println!("{}", services_view(analysis, true, tr, color));
-        let value = normalized_prompt(
-            tr.choose(
-                "Номер конфигурации, Enter/b — назад: ",
-                "Configuration number, Enter/b — back: ",
-            ),
-            tr.language(),
-        )?;
-        if matches!(value.as_str(), "" | "b") {
-            return Ok(false);
-        }
-        if matches!(value.as_str(), "0" | "q" | "quit") {
-            return Ok(true);
-        }
-        if let Ok(index) = value.parse::<usize>() {
-            if let Some(service) = analysis
-                .services
-                .configurations
-                .get(index.saturating_sub(1))
-            {
-                pause_view(&service_detail(service, analysis, tr, color), tr.language())?;
             }
         }
     }
@@ -770,9 +682,8 @@ fn status_view(
         tr.choose("Доступные накопители", "Available storage devices"), storage_count.map(|value| value.to_string()).unwrap_or_else(|| "—".into()))
 }
 
-fn selected_users(analysis: &PamAnalysis, system: bool) -> Vec<&UserInfo> {
-    analysis
-        .users
+fn selected_users(users: &[UserInfo], system: bool) -> Vec<&UserInfo> {
+    users
         .iter()
         .filter(|user| {
             let regular =
@@ -786,8 +697,8 @@ fn selected_users(analysis: &PamAnalysis, system: bool) -> Vec<&UserInfo> {
         .collect()
 }
 
-fn users_view(analysis: &PamAnalysis, system: bool, numbered: bool, tr: Translator) -> String {
-    let users = selected_users(analysis, system);
+fn users_view(users: &[UserInfo], system: bool, numbered: bool, tr: Translator) -> String {
+    let users = selected_users(users, system);
     let mut columns = Vec::new();
     if numbered {
         columns.push(Column::required("#"));
@@ -825,60 +736,25 @@ fn users_view(analysis: &PamAnalysis, system: bool, numbered: bool, tr: Translat
     )
 }
 
-fn user_detail(user: &UserInfo, analysis: &PamAnalysis, tr: Translator) -> String {
-    let summary = analysis
-        .access
-        .iter()
-        .find(|value| value.username == user.username);
-    let devices = summary
-        .into_iter()
-        .flat_map(|value| &value.entry_points)
-        .flat_map(|point| &point.checks)
-        .flat_map(|check| {
-            check.devices.iter().map(move |device| {
-                let factor = match check.factor {
-                    AuthenticationFactor::Phone => tr.choose("Телефон", "Phone"),
-                    _ => "USB",
-                };
-                format!(
-                    "  {factor} {:<9} {}",
-                    format!("{}:{}", device.vendor_id, device.product_id),
-                    device.serial
-                )
-            })
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>()
-        .join("\n");
+fn user_detail(user: &UserInfo, tr: Translator) -> String {
     format!(
-        "{}\n{}\n\n{}\n\n  {:<10} {}\n  {:<10} {}\n  {:<10} {}\n  {:<10} {}\n\n{}\n{}\n\n{}\n{}",
+        "{}\n  UID {}\n  {}  {} (GID {})\n  {}  {}\n  {}  {}\n  {}  {}",
         user.username,
-        line(),
-        tr.choose("Учётная запись", "Account"),
-        "UID",
         user.uid,
-        tr.choose("Группы", "Groups"),
-        list_or_dash(&user.groups),
-        "Home",
+        tr.choose("Основная группа", "Primary group"),
+        user.primary_group.as_deref().unwrap_or("—"),
+        user.primary_gid,
+        tr.choose("Дополнительные группы", "Supplementary groups"),
+        list_or_dash(&user.supplementary_groups),
+        tr.choose("Домашний каталог", "Home"),
         user.home,
-        "Shell",
-        user.shell,
-        tr.choose("Способы входа", "Sign-in methods"),
-        summary
-            .map(|value| entry_points_block(&value.entry_points, tr))
-            .unwrap_or_else(|| "  —".into()),
-        tr.choose("Привязанные устройства", "Linked devices"),
-        if devices.is_empty() {
-            "  —"
-        } else {
-            &devices
-        }
+        tr.choose("Оболочка", "Shell"),
+        user.shell
     )
 }
 
 fn access_view(analysis: &PamAnalysis, tr: Translator) -> String {
-    let users = selected_users(analysis, false)
+    let users = selected_users(&analysis.users, false)
         .into_iter()
         .filter_map(|user| {
             analysis
@@ -1141,185 +1017,6 @@ fn services_view(analysis: &PamAnalysis, numbered: bool, tr: Translator, color: 
     )
 }
 
-fn module_detail(
-    module: &PamModuleInfo,
-    analysis: &PamAnalysis,
-    tr: Translator,
-    color: Color,
-) -> String {
-    let references = module
-        .references
-        .iter()
-        .map(|reference| {
-            format!(
-                "  {}  {}{}  {}  {}:{}",
-                reference.service,
-                if reference.suppress_missing_log {
-                    "-"
-                } else {
-                    ""
-                },
-                group(reference.management_group),
-                reference.control,
-                reference.service_path.display(),
-                reference.line_number
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let source_text = module
-        .description
-        .source
-        .map(|id| {
-            let item = source(id);
-            format!("{} — {}\n  {}", item.project, item.title, item.url)
-        })
-        .unwrap_or_else(|| "—".into());
-    format!(
-        "{}\n{}\n\n{}  {}\n{}  {}\n{}  {}\n\n{}\n{}\n\n{}\n  {}\n\n{}\n  {}",
-        module.name,
-        line(),
-        tr.choose("Происхождение", "Origin"),
-        styled_origin(module, tr, color),
-        tr.choose("Состояние", "State"),
-        styled_state(module, analysis, tr, color),
-        tr.choose("Путь", "Path"),
-        module
-            .path
-            .as_ref()
-            .map(|value| value.display().to_string())
-            .unwrap_or_else(|| "—".into()),
-        tr.choose("Прямые ссылки", "Direct references"),
-        if references.is_empty() {
-            "  —"
-        } else {
-            &references
-        },
-        tr.choose("Назначение", "Purpose"),
-        if module.description.scope == MetadataScope::Unverified {
-            "—"
-        } else {
-            tr.metadata(module.description)
-        },
-        tr.choose("Источник", "Source"),
-        source_text
-    )
-}
-
-fn service_detail(
-    service: &PamServiceInfo,
-    analysis: &PamAnalysis,
-    tr: Translator,
-    color: Color,
-) -> String {
-    let findings = analysis
-        .status
-        .module_findings
-        .iter()
-        .filter(|finding| finding.service == service.name)
-        .cloned()
-        .collect::<Vec<_>>();
-    let includes = pam_manager::services::direct_includes(service);
-    let mut output = format!(
-        "{}\n{}\n\n{}\n  {}\n\n{}",
-        service.name,
-        line(),
-        tr.choose("Путь", "Path"),
-        service.path.display(),
-        tr.choose(
-            "Эта конфигурация определяет проверки PAM для выбранной точки входа.",
-            "This configuration defines PAM checks for the selected entry point."
-        ),
-    );
-    if !includes.is_empty() {
-        output.push_str(&format!(
-            "\n{}",
-            tr.choose(
-                "Часть правил подключается из других PAM-конфигураций.",
-                "Some rules are included from other PAM configurations."
-            )
-        ));
-    }
-    for kind in [
-        PamStackKind::Auth,
-        PamStackKind::Account,
-        PamStackKind::Password,
-        PamStackKind::Session,
-        PamStackKind::Include,
-    ] {
-        let entries = service
-            .entries
-            .iter()
-            .filter(|entry| entry.kind == kind)
-            .collect::<Vec<_>>();
-        if entries.is_empty() {
-            continue;
-        }
-        let rows = entries
-            .iter()
-            .map(|entry| {
-                vec![
-                    format!(
-                        "{}{}",
-                        if entry.suppress_missing_log { "-" } else { "" },
-                        group(entry.kind)
-                    ),
-                    entry.control.clone(),
-                    entry.module.clone(),
-                    if entry.options.is_empty() {
-                        "—".into()
-                    } else {
-                        entry.options.join(" ")
-                    },
-                ]
-            })
-            .collect::<Vec<_>>();
-        output.push_str(&format!(
-            "\n\n{} — {}\n\n{}",
-            group(kind).to_ascii_uppercase(),
-            pam_group_explanation(kind, tr),
-            table(
-                &[
-                    Column::required("TYPE"),
-                    Column::required("CONTROL"),
-                    Column::required("MODULE"),
-                    Column::required_with_max("OPTIONS", 60)
-                ],
-                &rows,
-                terminal_width()
-            )
-        ));
-    }
-    output.push_str(&format!(
-        "\n\n{}\n{}",
-        tr.choose("Замечания", "Findings"),
-        aggregated_findings(&findings, tr, color)
-    ));
-    output
-}
-
-fn pam_group_explanation(kind: PamStackKind, tr: Translator) -> &'static str {
-    match kind {
-        PamStackKind::Auth => tr.choose(
-            "проверка личности пользователя при входе",
-            "user authentication checks",
-        ),
-        PamStackKind::Account => tr.choose(
-            "проверка состояния и ограничений учётной записи",
-            "account state and access restrictions",
-        ),
-        PamStackKind::Password => tr.choose("правила изменения пароля", "password change rules"),
-        PamStackKind::Session => tr.choose(
-            "действия при открытии и закрытии сеанса",
-            "session setup and cleanup",
-        ),
-        PamStackKind::Include => tr.choose(
-            "подключение другой PAM-конфигурации",
-            "included PAM configuration",
-        ),
-    }
-}
-
 fn configuration_check_view(analysis: &PamAnalysis, tr: Translator, color: Color) -> String {
     let errors = analysis
         .status
@@ -1398,7 +1095,7 @@ fn referenced_services(module: &PamModuleInfo) -> String {
         values
     }
 }
-fn group(kind: PamStackKind) -> &'static str {
+pub(crate) fn group(kind: PamStackKind) -> &'static str {
     match kind {
         PamStackKind::Auth => "auth",
         PamStackKind::Account => "account",
@@ -1418,31 +1115,24 @@ fn line() -> String {
     "─".repeat(40)
 }
 fn main_menu(tr: Translator) -> String {
-    format!(
-        "PAM Manager {}\n{}\n\n  1  {}\n  2  {}\n  3  {}\n  4  {}\n  5  PAM\n  6  {}\n  7  {}\n  8  {}\n  9  {}\n  0  {}\n",
-        env!("CARGO_PKG_VERSION"),
-        line(),
-        tr.choose("Статус", "Status"),
-        tr.choose("Пользователи", "Users"),
-        tr.choose("Способы входа", "Sign-in methods"),
-        tr.choose("USB-устройства", "USB devices"),
+    let mut output = format!("PAM Manager {}\n{}\n", env!("CARGO_PKG_VERSION"), line());
+    for (index, label) in [
+        tr.choose("Управление PAM", "Manage PAM"),
+        tr.choose("PAM-модули", "PAM modules"),
+        tr.choose("Пользователи и группы", "Users and groups"),
+        tr.choose("USB-аутентификация", "USB authentication"),
+        tr.choose("События и журнал", "Events and journal"),
+        tr.choose("Дополнительные инструменты", "Additional tools"),
         tr.choose("Язык", "Language"),
         tr.choose("Обновление", "Update"),
-        tr.choose("Журнал, правила и уведомления", "Events, rules and notifications"),
-        tr.choose("Управление USB-токенами", "USB token management"),
-        tr.choose("Выход", "Exit")
-    )
-}
-fn pam_menu(tr: Translator) -> String {
-    format!(
-        "PAM\n{}\n\n  1  {}\n  2  {}\n  3  {}\n  4  {}\n  Enter/b  {}",
-        line(),
-        tr.choose("Модули", "Modules"),
-        tr.choose("Конфигурации входа", "Sign-in configurations"),
-        tr.choose("Проверка конфигурации", "Configuration check"),
-        tr.choose("Управление PAM Policy", "Manage PAM policy"),
-        tr.choose("Назад", "Back")
-    )
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        output.push_str(&format!("  {}  {label}\n", index + 1));
+    }
+    output.push_str(&format!("  0  {}\n", tr.choose("Выход", "Exit")));
+    output
 }
 fn help(tr: Translator) -> String {
     format!("PAM Manager {} — {}\n\n{}: pam-manager [OPTIONS] [COMMAND]\n\nstatus | users [--all] | access | modules | module NAME\nservices | service NAME | usb | device ID | update\nevents [--user NAME] [--service NAME] [--limit 1..1000]\n       [--since TIME] [--failed | --success] [--json] [--follow]\nrules validate PATH | monitor [--rules PATH] | notify receive\npam plan --policy PATH [--json] | pam apply --policy PATH --expect-hash HASH --expect-plan HASH\npam transactions | pam recovery | pam rollback ID | pam confirm ID | pam recover-expired\nusb enroll|verify --path PATH --user NAME | usb list | usb revoke ID\n\n--root PATH  --lang ru|en  --no-color", env!("CARGO_PKG_VERSION"), tr.choose("просмотр и явное управление PAM в Linux", "Linux PAM inspection and explicit policy operations"), tr.choose("Использование", "Usage"))
@@ -1451,7 +1141,7 @@ fn pause_view(view: &str, language: Language) -> Result<(), CliError> {
     separate_screen();
     println!("{view}\n");
     let _ = prompt(
-        Translator::new(language).choose("Enter — назад: ", "Enter — back: "),
+        Translator::new(language).choose("0 — назад: ", "0 — back: "),
         language,
     )?;
     Ok(())

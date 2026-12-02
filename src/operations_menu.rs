@@ -9,7 +9,10 @@ use pam_manager::{
     events::EventResult,
     locale::Translator,
     notification,
-    policy::engine::Engine,
+    policy::{
+        engine::{Engine, TransactionState},
+        Auth, Control, DesiredPolicy, Primitive, Service,
+    },
     rules::{Action, RuleEngine},
     state::{self, State},
 };
@@ -30,11 +33,7 @@ impl Menu {
         for (index, entry) in entries.iter().enumerate() {
             println!("  {}  {entry}", index + 1);
         }
-        println!(
-            "  b / Enter  {}\n  q  {}",
-            self.t("Назад", "Back"),
-            self.t("Выход", "Exit")
-        );
+        println!("  0  {}", self.t("Назад", "Back"));
         normalized_prompt(self.t("Выберите пункт: ", "Select: "), self.tr.language())
     }
 
@@ -43,7 +42,7 @@ impl Menu {
     }
 
     fn wait(&self) -> Result<(), CliError> {
-        let _ = self.input(self.t("Enter — назад: ", "Enter — back: "))?;
+        let _ = self.input(self.t("0 — назад: ", "0 — back: "))?;
         Ok(())
     }
 
@@ -79,8 +78,8 @@ impl Menu {
             println!(
                 "{}",
                 self.color.yellow(self.t(
-                    "Нужны права root. Запустите PAM Manager от root для этой операции.",
-                    "Root is required. Run PAM Manager as root for this operation.",
+                    "Для операции нужны права root. Запустите sudo pam-manager.",
+                    "This action requires root. Start sudo pam-manager.",
                 ))
             );
             false
@@ -104,6 +103,7 @@ impl Menu {
                     self.t("Проверить и показать правила", "Validate and view rules"),
                     self.t("Запустить монитор правил", "Start rule monitor"),
                     self.t("SSH-уведомления", "SSH notifications"),
+                    self.t("События с фильтрами", "Filter events"),
                 ],
             )?;
             match option.as_str() {
@@ -116,11 +116,8 @@ impl Menu {
                     self.finish(result)?;
                 }
                 "5" => self.start_monitor()?,
-                "6" => {
-                    if self.notifications()? {
-                        return Ok(true);
-                    }
-                }
+                "6" => self.notifications()?,
+                "7" => self.events("7")?,
                 "" | "b" => return Ok(false),
                 "0" | "q" | "quit" => return Ok(true),
                 _ => {}
@@ -129,7 +126,7 @@ impl Menu {
     }
 
     fn events(&self, option: &str) -> Result<(), CliError> {
-        let mut args = Vec::new();
+        let mut args = vec!["--limit=10".to_owned()];
         for (flag, label) in [
             (
                 "--user",
@@ -140,8 +137,10 @@ impl Menu {
                 self.t("Сервис (Enter — все): ", "Service (Enter for all): "),
             ),
         ] {
-            if let Some(value) = self.input(label)? {
-                args.push(format!("{flag}={value}"));
+            if option == "7" {
+                if let Some(value) = self.input(label)? {
+                    args.push(format!("{flag}={value}"));
+                }
             }
         }
         let result = event_views::parse(&args, self.tr).and_then(|mut event_options| {
@@ -149,6 +148,7 @@ impl Menu {
                 event_options.filter.result = Some(EventResult::Failure);
             }
             event_options.follow = option == "3";
+            event_options.follow_limit = None;
             event_views::run(&event_options, self.tr, terminal_width())
         });
         self.finish(result)
@@ -214,7 +214,7 @@ impl Menu {
         Ok(())
     }
 
-    fn notifications(&self) -> Result<bool, CliError> {
+    fn notifications(&self) -> Result<(), CliError> {
         loop {
             match self
                 .choose(
@@ -274,8 +274,7 @@ impl Menu {
                     println!("  pam-manager notify receive");
                     self.wait()?;
                 }
-                "" | "b" => return Ok(false),
-                "0" | "q" | "quit" => return Ok(true),
+                "" | "0" | "b" | "q" | "quit" => return Ok(()),
                 _ => {}
             }
         }
@@ -345,16 +344,28 @@ impl Menu {
             match choice.as_str() {
                 "1" => self.finish(usb_views::run(&UsbCommand::List, self.tr))?,
                 "2" | "3" => {
-                    let Some(path) = self.input(
-                        self.t("Путь смонтированного носителя: ", "Mounted medium path: "),
-                    )?
+                    let Some(path) = self.input(self.t(
+                        "1/2 Точка монтирования USB (Enter — отмена): ",
+                        "1/2 USB mount point (Enter to cancel): ",
+                    ))?
                     else {
                         continue;
                     };
-                    let Some(user) = self.input(self.t("Пользователь: ", "User: "))?
+                    let Some(user) = self.input(self.t(
+                        "2/2 Имя локального пользователя (Enter — отмена): ",
+                        "2/2 Local username (Enter to cancel): ",
+                    ))?
                     else {
                         continue;
                     };
+                    if choice == "3" {
+                        println!(
+                            "{}  {} → {}",
+                            self.t("Регистрация", "Enrollment"),
+                            terminal_text(&path),
+                            terminal_text(&user)
+                        );
+                    }
                     let action = if choice == "2" { "verify" } else { "enroll" };
                     let command = match usb_views::parse(
                         &[action.into(), "--path".into(), path, "--user".into(), user],
@@ -440,6 +451,131 @@ impl Menu {
                 _ => {}
             }
         }
+    }
+
+    pub fn test_policy(&self) -> Result<(), CliError> {
+        loop {
+            match self
+                .choose(
+                    "pam-manager-test",
+                    &[
+                        self.t(
+                            "Добавить или изменить USB-правило [предпросмотр]",
+                            "Add or change the USB rule [preview]",
+                        ),
+                        self.t(
+                            "Восстановить предыдущую версию [root]",
+                            "Restore the previous version [root]",
+                        ),
+                    ],
+                )?
+                .as_str()
+            {
+                "1" => self.preview_test_rule()?,
+                "2" if self.root() => self.restore_test_stack()?,
+                "2" => self.wait()?,
+                "" | "0" | "b" | "q" | "quit" => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+
+    fn preview_test_rule(&self) -> Result<(), CliError> {
+        let control = match self
+            .choose(
+                self.t("Управляющее правило", "Control rule"),
+                &["required", "requisite"],
+            )?
+            .as_str()
+        {
+            "1" => Control::Required,
+            "2" => Control::Requisite,
+            _ => return Ok(()),
+        };
+        let quiet = match self
+            .choose(
+                self.t("Сообщение pam_exec об отказе", "pam_exec failure message"),
+                &[
+                    self.t("Показывать", "Show"),
+                    self.t("Скрыть через quiet", "Hide with quiet"),
+                ],
+            )?
+            .as_str()
+        {
+            "1" => false,
+            "2" => true,
+            _ => return Ok(()),
+        };
+        let Some(user) = self.input(self.t(
+            "Пользователь с зарегистрированным виртуальным тестовым токеном (Enter — отмена): ",
+            "User with an enrolled virtual test token (Enter to cancel): ",
+        ))?
+        else {
+            return Ok(());
+        };
+        let engine = Engine::default();
+        let prepared = (|| -> Result<_, state::Error> {
+            let policy = DesiredPolicy {
+                service: Service::Test,
+                self_test_user: user,
+                auth: vec![Auth {
+                    kind: Primitive::UsbAuth,
+                    control,
+                    quiet,
+                }],
+                account: Vec::new(),
+            };
+            // Policy генерируется в памяти. Движок проверяет тот же план и
+            // тот же снимок файла, которые показаны перед подтверждением.
+            let source = toml::to_string(&policy)?;
+            let plan = engine.plan(&policy, source.as_bytes())?;
+            policy_views::preview(&plan, false, self.tr)?;
+            Ok(plan)
+        })();
+        let plan = match prepared {
+            Ok(plan) => plan,
+            Err(error) => return self.finish(Err(error.to_string())),
+        };
+        if !plan.changes() || !self.root() {
+            return self.wait();
+        }
+        if self.confirm(self.t(
+            "Изменится только pam-manager-test. Для применения нужен работающий виртуальный тестовый токен.",
+            "This changes pam-manager-test only. Applying requires a working virtual test token.",
+        ), "APPLY")? {
+            self.finish(engine.apply(&plan).map(|tx| {
+                println!("{} {}", self.t("Транзакция", "Transaction"), tx.id);
+            }).map_err(|error| error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn restore_test_stack(&self) -> Result<(), CliError> {
+        let engine = Engine::default();
+        let transactions = match engine.transactions() {
+            Ok(transactions) => transactions,
+            Err(error) => return self.finish(Err(error.to_string())),
+        };
+        let Some(tx) = transactions
+            .iter()
+            .rev()
+            .find(|tx| tx.service == Service::Test && tx.state == TransactionState::Committed)
+        else {
+            return self.finish(Err(self
+                .t(
+                    "Нет завершённой тестовой транзакции.",
+                    "No committed test transaction.",
+                )
+                .into()));
+        };
+        println!("{}  {}", tx.path, tx.id);
+        if self.confirm(self.t(
+            "Откат проверит текущий файл и резервную копию. Если файла до транзакции не было, он будет удалён.",
+            "Rollback checks the current file and backup. If the file was absent before the transaction, it is removed.",
+        ), "ROLLBACK")? {
+            self.finish(engine.rollback(&tx.id).map(|_| ()).map_err(|error| error.to_string()))?;
+        }
+        Ok(())
     }
 
     fn preview_and_apply(&self, apply: bool) -> Result<(), CliError> {
