@@ -194,7 +194,9 @@ fn browse_service(
             .is_real_system()
             .then(|| managed_service(name))
             .flatten()
-            .filter(|service| *service != Service::Sshd || pam_manager::policy::ssh_lab_available())
+            .filter(|service| {
+                *service != Service::Sshd || pam_manager::policy::ssh_editing_readiness().is_ok()
+            })
             .filter(|service| {
                 files
                     .get(name)
@@ -214,6 +216,11 @@ fn browse_service(
                 }
                 .into(),
             );
+        } else if name == "sshd" && root.is_real_system() && cfg!(feature = "system-package") {
+            println!("{}", tr.choose(
+                "Изменение sshd требует поддерживаемого пакета PAM Manager и поддерживаемой конфигурации SSH/PAM.",
+                "Editing sshd requires a supported PAM Manager package and a supported SSH/PAM configuration.",
+            ));
         } else {
             println!(
                 "{}",

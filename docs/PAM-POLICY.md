@@ -6,8 +6,8 @@ service for local account checks. Preview, installation and ordinary menu
 navigation leave authentication configuration unchanged. The typed service parser
 rejects `sudo`, `login`, `su`, `common-*`, `system-auth` and display managers.
 
-The prior experimental `sshd` gate is scoped to `usbssh` and the Debian test VM.
-Packaged builds reject SSH apply and confirmation. See the test setup below.
+The Debian 13, Kali Rolling and Arch Linux x86_64 packages support a USB gate
+for an existing `sshd` stack.
 
 ## Dedicated local account service
 
@@ -214,28 +214,31 @@ owner/mode/hardlink guards and a separate process holding the apply lock. Finish
 with a static production rebuild **without** test hooks. The public work report
 records transaction IDs/hashes and evidence paths.
 
-## Debian test VM SSH gate
+## SSH USB protection
 
-In the prepared Debian VM, select **Manage PAM → sshd → Change sign-in rules**.
-Choose the USB requirement and select the dedicated account `usbssh`. The
-menu supports preview, apply, confirmation after a fresh SSH login and
-restoration. It generates the policy and selects the transaction internally.
+Mount and enroll a removable USB token for a local user through **USB
+authentication**. Sign in on a Linux virtual console with a separate
+administrator account and start `sudo pam-manager`. Open **Manage PAM → sshd →
+Change sign-in rules → Set up SSH USB protection**. Select the local account and
+token, review the exact diff, then apply. Test a new SSH login as that user and
+select **Confirm after testing a fresh SSH login**. Other users keep their
+existing PAM stack. Only one USB rule can be active at a time.
 
-The fixed account gate uses the root-owned `ssh-gate.toml` binding to the
-`usbssh` account's registered virtual token. The
-renderer checks the Debian account anchors and prefixes one managed block,
-preserving all original bytes. PAM skips the USB helper for other users.
-Apply requires a fresh pinned loopback `pamtest` SSH
-login, a valid token, a valid `sshd` configuration and installed test binaries.
-Provision the root-owned `/etc/pam-manager-ssh-lab-vm` marker with the line
-`pam-manager-sshd-vm-v1` only after taking a VM snapshot and verifying console
-recovery. Writes also require `systemd-detect-virt --vm` to succeed.
-The root transaction arms a two-minute rollback timer before writing the block.
-`pam confirm ID` requires a valid token and fresh recovery login and cancels the
-timer after saving the committed transaction. If the VM reboots, root can run
-`pam recover-expired` using the persisted deadline and verified original backup.
+Use **Disable the rule and restore the original configuration** from the console
+to restore the verified backup. An independent systemd timer reverts an
+unconfirmed change after two minutes. If the system reboots first, a systemd unit
+restores the original before OpenSSH starts. The package blocks its own
+upgrade and removal while an SSH rule or unfinished SSH transaction remains.
+After restoration, retry the package operation.
 
-The prior run demonstrated verified-token login, absent/wrong token denial, real
-notifications and manual and timed rollback. The VM retains the restored `sshd`
-configuration. Before uninstalling any binary referenced by an applied policy,
-roll back that policy while the helper and its backup are available.
+The feature requires the stock OpenSSH systemd service with PAM enabled and a
+supported distribution PAM layout. Socket activation, custom service overrides and
+remote root sessions are outside this scope. Keep independent console access
+available after confirmation. The copy on disk must still match the recorded
+original or managed candidate. If another administrator changes the file, the
+backup is damaged, or systemd recovery fails, use the console to inspect and
+resolve the conflict. A committed rule continues to require the removable
+medium when the user signs in. Mount it at the registered path after reboot.
+
+The existing source-build VM fixture uses `usbssh` and a test-medium binding.
+That fixture continues to require its explicit lab marker and VM recovery.

@@ -1,0 +1,21 @@
+#!/bin/sh
+# PAM Manager SSH package guard v1
+set -eu
+# preinst can run before the new files are unpacked. prerm runs while the old
+# executable exists. dpkg holds its POSIX lock while running either script.
+case "$1" in
+    install|upgrade|failed-upgrade|remove|deconfigure)
+        if [ -f /etc/pam.d/sshd ]; then
+            status=0
+            grep -qE 'PAM MANAGER SSH USB GATE|/usr/lib/pam-manager/pam-manager-usb' /etc/pam.d/sshd || status=$?
+            case "$status" in
+                0) echo 'Restore the original sshd PAM rule before changing the PAM Manager package.' >&2; exit 1 ;;
+                1) ;;
+                *) exit "$status" ;;
+            esac
+        fi
+        if [ -x /usr/bin/pam-manager ] && grep -qxF '# PAM Manager SSH package guard v1' /var/lib/dpkg/info/pam-manager.prerm 2>/dev/null; then
+            /usr/bin/pam-manager --lang en pam package-guard
+        fi
+        ;;
+esac

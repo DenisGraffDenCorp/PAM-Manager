@@ -519,6 +519,7 @@ fn ssh_policy() -> DesiredPolicy {
         account: vec![crate::policy::AccountGate {
             kind: crate::policy::GatePrimitive::UsbGate,
             user: "usbssh".into(),
+            token_id: None,
         }],
     }
 }

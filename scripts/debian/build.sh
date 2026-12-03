@@ -32,6 +32,15 @@ dynamic=$(readelf -dW "$binary")
 [[ $headers != *INTERP* && $dynamic != *NEEDED* ]]
 install -Dm755 "$binary" "$stage/usr/bin/pam-manager"
 install -Dm755 "$binary" "$stage/usr/lib/pam-manager/pam-manager-usb"
+if [[ -f "$source/packaging/debian/guard" ]]; then
+  debian="$source/packaging/debian"
+  for script in preinst prerm; do
+    install -m755 "$debian/guard" "$stage/DEBIAN/$script"
+  done
+  install -m755 "$debian/"{postinst,postrm} "$stage/DEBIAN/"
+  install -Dm644 "$debian/pam-manager-ssh-recovery.service" "$stage/usr/lib/systemd/system/pam-manager-ssh-recovery.service"
+  install -Dm644 "$debian/pam-manager-ssh-recovery.conf" "$stage/usr/lib/systemd/system/ssh.service.d/pam-manager-ssh-recovery.conf"
+fi
 cc -O2 -Wall -Wextra -Werror "$recipe/packaging/pam-probe.c" -lpam -o "$scratch/pam-probe"
 install -Dm755 "$scratch/pam-probe" "$stage/usr/lib/pam-manager/pam-manager-pam-probe"
 

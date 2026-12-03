@@ -41,8 +41,19 @@ pub struct Transaction {
     pub reason: String,
     #[serde(default)]
     pub confirmation_deadline: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<String>,
 }
 impl Transaction {
+    fn unfinished(&self) -> bool {
+        !matches!(
+            self.state,
+            TransactionState::Committed | TransactionState::RolledBack
+        )
+    }
+
     fn validate(&self, id: &str) -> Result<(), Error> {
         if self.version != 1
             || self.id != id
@@ -52,7 +63,14 @@ impl Transaction {
             || !known_rendered_hash(self.service, &self.after_hash)
             || (self.service == Service::LocalAccount && self.self_test_user != "nobody")
             || (self.service == Service::Sshd
-                && (self.before.is_none() || self.self_test_user != "usbssh"))
+                && (self.before.is_none()
+                    || (self.token_id.is_none() && self.self_test_user != "usbssh")))
+            || self
+                .token_id
+                .as_ref()
+                .is_some_and(|id| self.service != Service::Sshd || !valid_id(id))
+            || self.token_id.is_some() != self.boot_id.is_some()
+            || self.boot_id.as_ref().is_some_and(|id| !valid_id(id))
             || (self.state == TransactionState::PendingConfirmation
                 && (self.service != Service::Sshd || self.confirmation_deadline.is_none()))
             || !valid_hash(&self.policy_source_hash)
@@ -344,13 +362,16 @@ impl Engine {
         if hash(&original) != before.hash {
             return Err("backup hash mismatch; refusing restore".into());
         }
-        if t.service == Service::Sshd
-            && !super::ssh_block::matches_rendered_hash(
-                std::str::from_utf8(&original)?,
-                &t.after_hash,
-            )
-        {
-            return Err("SSH manifest does not preserve the original stack".into());
+        if t.service == Service::Sshd {
+            let text = std::str::from_utf8(&original)?;
+            let preserves_stack = match &t.token_id {
+                Some(id) => super::ssh_block::render_package(text, &t.self_test_user, id)
+                    .is_ok_and(|candidate| hash(candidate.as_bytes()) == t.after_hash),
+                None => super::ssh_block::matches_rendered_hash(text, &t.after_hash),
+            };
+            if !preserves_stack {
+                return Err("SSH manifest does not preserve the original stack".into());
+            }
         }
         Ok(original)
     }
@@ -375,7 +396,17 @@ impl Engine {
     fn apply_service(&self, plan: &ChangePlan, failpoint: Failpoint) -> Result<Transaction, Error> {
         match plan.service {
             Service::Sshd => {
-                self.apply_with_validator(plan, &super::ssh_guard::SshValidator, failpoint)
+                if let Some(id) = &plan.token_id {
+                    self.root()?;
+                    let _package = super::ssh_guard::package_lock()?;
+                    self.apply_with_validator(
+                        plan,
+                        &super::ssh_guard::PackageValidator(id),
+                        failpoint,
+                    )
+                } else {
+                    self.apply_with_validator(plan, &super::ssh_guard::SshValidator, failpoint)
+                }
             }
             Service::Test => self.apply_with_validator(plan, &PamValidator, failpoint),
             Service::LocalAccount => {
@@ -442,6 +473,12 @@ impl Engine {
             self_test_user: plan.self_test_user.clone(),
             reason: "planned".into(),
             confirmation_deadline: None,
+            token_id: plan.token_id.clone(),
+            boot_id: plan
+                .token_id
+                .as_ref()
+                .map(|_| super::ssh_guard::boot_id())
+                .transpose()?,
         };
         let d = store.child(&t.id, true)?;
         self.save(&d, &t)?;
@@ -619,7 +656,16 @@ impl Engine {
         )?;
         #[cfg(not(test))]
         {
-            let v = super::ssh_guard::SshValidator;
+            let package;
+            let v: &dyn Validator = if let Some(id) = &t.token_id {
+                if t.boot_id.as_deref() != Some(super::ssh_guard::boot_id()?.as_str()) {
+                    return Err("SSH transaction requires recovery after reboot".into());
+                }
+                package = super::ssh_guard::PackageValidator(id);
+                &package
+            } else {
+                &super::ssh_guard::SshValidator
+            };
             v.prerequisites(&t.self_test_user)?;
             v.authenticate(&t.self_test_user)?;
         }
@@ -673,6 +719,56 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    /// Run before sshd starts. Never recover a transaction belonging to this boot.
+    pub fn recover_boot(&self) -> Result<(), Error> {
+        self.root()?;
+        let current = super::ssh_guard::boot_id()?;
+        for t in self.transactions()? {
+            if t.boot_id.as_ref().is_some_and(|id| id != &current) && t.unfinished() {
+                self.expire(&t.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn package_guard(&self) -> Result<(), Error> {
+        self.root()?;
+        let _package = if cfg!(feature = "arch-package") {
+            Some(super::ssh_guard::arch_hook_lock()?)
+        } else {
+            None
+        };
+        let pam = Directory::open(&self.pam, false, self.uid)?;
+        let installed = pam.read(Service::Sshd.name(), false, LIMIT)?;
+        if let Some((_, bytes)) = installed {
+            let text = std::str::from_utf8(&bytes)?;
+            if [
+                super::ssh_block::BEGIN,
+                super::ssh_block::END,
+                paths::PACKAGED_USB_HELPER,
+            ]
+            .iter()
+            .any(|needle| text.contains(needle))
+            {
+                return Err(
+                    "restore the original sshd PAM rule before changing the PAM Manager package"
+                        .into(),
+                );
+            }
+        }
+        if self
+            .transactions()?
+            .iter()
+            .any(|t| t.token_id.is_some() && t.unfinished())
+        {
+            return Err(
+                "resolve the unfinished SSH transaction before changing the PAM Manager package"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     pub fn recovery_status(&self) -> Result<Vec<(Transaction, String)>, Error> {

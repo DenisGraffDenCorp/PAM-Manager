@@ -14,6 +14,8 @@ pub enum PamCommand {
     Confirm(String),
     Expire(String),
     RecoverExpired,
+    RecoverBoot,
+    PackageGuard,
 }
 pub fn parse(args: &[String], tr: Translator) -> Result<PamCommand, String> {
     let err = || {
@@ -22,6 +24,8 @@ pub fn parse(args: &[String], tr: Translator) -> Result<PamCommand, String> {
     match args.first().map(String::as_str) {
         Some("confirm") if args.len() == 2 => Ok(PamCommand::Confirm(args[1].clone())),
         Some("expire") if args.len() == 2 => Ok(PamCommand::Expire(args[1].clone())),
+        Some("recover-boot") if args.len() == 1 => Ok(PamCommand::RecoverBoot),
+        Some("package-guard") if args.len() == 1 => Ok(PamCommand::PackageGuard),
         Some("recover-expired") if args.len() == 1 => Ok(PamCommand::RecoverExpired),
         Some("transactions") if args.len() == 1 => Ok(PamCommand::Transactions),
         Some("recovery") if args.len() == 1 => Ok(PamCommand::Recovery),
@@ -189,6 +193,8 @@ pub fn run(c: &PamCommand, tr: Translator) -> Result<(), String> {
             PamCommand::Expire(id) => {
                 println!("{}", serde_json::to_string_pretty(&engine.expire(id)?)?)
             }
+            PamCommand::RecoverBoot => engine.recover_boot()?,
+            PamCommand::PackageGuard => engine.package_guard()?,
             PamCommand::RecoverExpired => println!(
                 "{}",
                 serde_json::to_string_pretty(&engine.recover_expired()?)?

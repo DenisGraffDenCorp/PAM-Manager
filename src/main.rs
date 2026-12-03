@@ -14,21 +14,24 @@ mod usb_views;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    if std::env::args().skip(1).collect::<Vec<_>>() == ["auth", "usb"] {
-        return if pam_manager::usb_auth::pam::helper() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let helper = match words.as_slice() {
+        ["auth", "usb"] => Some(pam_manager::usb_auth::pam::helper()),
+        ["account", "ssh-usb"] => Some(pam_manager::usb_auth::ssh_gate::helper(None)),
+        ["account", "ssh-usb", user, id] => {
+            Some(pam_manager::usb_auth::ssh_gate::helper(Some((user, id))))
+        }
+        _ => None,
+    };
+    if let Some(success) = helper {
+        return if success {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
         };
     }
-    if std::env::args().skip(1).collect::<Vec<_>>() == ["account", "ssh-usb"] {
-        return if pam_manager::usb_auth::ssh_gate::helper() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    match cli::run(std::env::args().skip(1).collect()) {
+    match cli::run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

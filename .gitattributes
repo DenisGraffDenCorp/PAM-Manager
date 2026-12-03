@@ -8,3 +8,5 @@
 PKGBUILD text eol=lf
 *.yml text eol=lf
 *.c text eol=lf
+packaging/debian/* text eol=lf
+packaging/arch/*.hook text eol=lf

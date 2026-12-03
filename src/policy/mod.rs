@@ -7,9 +7,15 @@ pub mod engine;
 pub(crate) mod filesystem;
 pub mod ssh_block;
 pub(crate) mod ssh_guard;
-pub fn ssh_lab_available() -> bool {
-    ssh_guard::lab_marker().is_ok()
+pub fn ssh_editing_readiness() -> Result<(), Error> {
+    if cfg!(feature = "system-package") {
+        ssh_guard::supported_package()
+    } else {
+        ssh_guard::lab_marker()
+    }
 }
+
+pub use ssh_guard::package_targets as ssh_package_targets;
 const LEGACY_STACK: &str =
     "auth required pam_exec.so seteuid /usr/local/libexec/pam-manager-usb auth usb\n";
 const PACKAGED_STACK: &str =
@@ -102,7 +108,11 @@ impl Service {
         match self {
             Self::Test => known_managed_stack(text),
             Self::LocalAccount => matches!(text, LOCAL_ENABLED | LOCAL_PAUSED),
-            Self::Sshd => ssh_block::render(text).is_ok(),
+            Self::Sshd => {
+                (cfg!(feature = "arch-package") && ssh_block::stock_arch_stack(text))
+                    || ssh_block::render(text).is_ok()
+                    || ssh_block::validate_candidate(text.as_bytes()).is_ok()
+            }
         }
     }
 }
@@ -139,6 +149,8 @@ pub struct AccountGate {
     #[serde(rename = "type")]
     pub kind: GatePrimitive,
     pub user: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -197,8 +209,14 @@ impl DesiredPolicy {
                 if self.auth.is_empty()
                     && self.account.len() == 1
                     && self.local_account.is_none()
-                    && self.account[0].user == "usbssh"
-                    && self.self_test_user == "usbssh" =>
+                    && self.account[0].user == self.self_test_user
+                    && match &self.account[0].token_id {
+                        Some(id) => {
+                            engine::valid_id(id)
+                                && crate::usb_auth::valid_user(&self.self_test_user)
+                        }
+                        None => self.self_test_user == "usbssh",
+                    } =>
             {
                 Ok(())
             }
@@ -261,6 +279,8 @@ pub struct ChangePlan {
     self_test_user: String,
     pam_type: String,
     managed_user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_id: Option<String>,
     create: bool,
     changes: bool,
 }
@@ -281,10 +301,18 @@ impl ChangePlan {
         {
             return Err("existing managed stack is not recognized; no automatic overwrite".into());
         }
+        let token_id = policy
+            .account
+            .first()
+            .and_then(|gate| gate.token_id.clone());
         let desired = match policy.service {
             Service::Test | Service::LocalAccount => policy.render().to_string(),
             Service::Sshd => {
-                ssh_block::render(text.as_deref().ok_or("sshd PAM must already exist")?)?
+                let current = text.as_deref().ok_or("sshd PAM must already exist")?;
+                match &token_id {
+                    Some(id) => ssh_block::render_package(current, &policy.self_test_user, id)?,
+                    None => ssh_block::render(current)?,
+                }
             }
         };
         let old: Vec<_> = text
@@ -302,10 +330,11 @@ impl ChangePlan {
             }
             .into(),
             managed_user: if policy.service == Service::Sshd {
-                Some("usbssh".into())
+                Some(policy.self_test_user.clone())
             } else {
                 None
             },
+            token_id,
             service: policy.service,
             path: policy.service.path().into(),
             added: new.iter().filter(|s| !old.contains(s)).cloned().collect(),

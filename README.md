@@ -16,7 +16,7 @@ smoke test на реальном Kali laptop выполняется отдель
 ## Интерфейс
 
 ```text
-PAM Manager 0.3.0-rc.3
+PAM Manager 0.3.0-rc.4
 ────────────────────────────────────────
 
   1  Управление PAM
@@ -188,8 +188,8 @@ ownership через `dpkg-query`.
 Read-only views не меняют пароль, username, groups, account state или security config;
 отдельные explicit USB и isolated policy commands описаны ниже. Не поддерживаются
 phone/MTP/ADB, FIDO2, YubiKey, smart card,
-Bluetooth authentication, GUI, daemon, telemetry или AD. SSH USB gate для
-`usbssh` остаётся экспериментом Debian VM.
+Bluetooth authentication, GUI, daemon, telemetry или AD. USB-защита существующего `sshd` доступна в пакетах Debian 13, Kali Rolling и Arch Linux
+для поддерживаемой конфигурации SSH и с отдельным доступом через локальную консоль. [Настройка и откат](docs/PAM-POLICY.md#ssh-usb-protection).
 
 ## Live Events, Rules и SSH notifications
 

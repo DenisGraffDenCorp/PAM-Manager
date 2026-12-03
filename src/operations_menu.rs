@@ -569,50 +569,93 @@ impl Menu {
                 .choose(
                     self.t("Правила входа sshd", "sshd sign-in rules"),
                     &[
-                        self.t(
-                            "Требовать USB для тестового пользователя",
-                            "Require USB for the test user",
-                        ),
+                        self.t("Настроить USB-защиту SSH", "Set up SSH USB protection"),
                         self.t(
                             "Подтвердить после проверки нового SSH-входа [root]",
                             "Confirm after testing a fresh SSH login [root]",
                         ),
                         self.t(
-                            "Восстановить исходное правило [root]",
-                            "Restore the original policy [root]",
+                            "Отключить правило и восстановить исходную конфигурацию [root]",
+                            "Disable the rule and restore the original configuration [root]",
+                        ),
+                        self.t(
+                            "Посмотреть текущую конфигурацию SSH",
+                            "View current SSH configuration",
                         ),
                     ],
                 )?
                 .as_str()
             {
-                "1" => {
-                    if self.choose(
-                        self.t(
-                            "Выделенная тестовая учётная запись",
-                            "Dedicated test account",
-                        ),
-                        &["usbssh"],
-                    )? == "1"
-                    {
-                        self.preview_managed_policy(DesiredPolicy {
-                            service: Service::Sshd,
-                            self_test_user: "usbssh".into(),
-                            account: vec![AccountGate {
-                                kind: GatePrimitive::UsbGate,
-                                user: "usbssh".into(),
-                            }],
-                            auth: Vec::new(),
-                            local_account: None,
-                        })?;
-                    }
-                }
+                "1" => self.configure_ssh_policy()?,
                 "2" if self.root() => self.confirm_ssh_policy()?,
                 "3" if self.root() => self.restore_managed_stack(Service::Sshd)?,
+                "4" => {
+                    let result = std::fs::read_to_string(Service::Sshd.path())
+                        .map(|config| println!("{}", terminal_text(&config)))
+                        .map_err(|error| error.to_string());
+                    self.finish(result)?;
+                }
                 "2" | "3" => self.wait()?,
                 "" | "0" | "b" | "q" | "quit" => return Ok(()),
                 _ => {}
             }
         }
+    }
+
+    fn configure_ssh_policy(&self) -> Result<(), CliError> {
+        let targets =
+            if cfg!(feature = "system-package") {
+                if !self.root() {
+                    return self.wait();
+                }
+                match pam_manager::policy::ssh_package_targets() {
+                Ok(targets) if !targets.is_empty() => targets,
+                Ok(_) => return self.finish(Err(self.t(
+                    "Нет подходящих локальных пользователей с зарегистрированным USB-токеном.",
+                    "No eligible local users have an enrolled USB token.",
+                ).into())),
+                Err(error) => return self.finish(Err(error.to_string())),
+            }
+            } else {
+                vec![("usbssh".into(), String::new())]
+            };
+        let labels: Vec<_> = targets
+            .iter()
+            .map(|(user, id)| {
+                if id.is_empty() {
+                    user.clone()
+                } else {
+                    format!("{user} (USB {})", &id[..8])
+                }
+            })
+            .collect();
+        let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+        let selected = self.choose(
+            self.t(
+                "Локальная учётная запись и USB-токен",
+                "Local account and USB token",
+            ),
+            &labels,
+        )?;
+        let Some((user, id)) = selected
+            .parse::<usize>()
+            .ok()
+            .and_then(|number| number.checked_sub(1))
+            .and_then(|i| targets.get(i))
+        else {
+            return Ok(());
+        };
+        self.preview_managed_policy(DesiredPolicy {
+            service: Service::Sshd,
+            self_test_user: user.clone(),
+            account: vec![AccountGate {
+                kind: GatePrimitive::UsbGate,
+                user: user.clone(),
+                token_id: (!id.is_empty()).then(|| id.clone()),
+            }],
+            auth: Vec::new(),
+            local_account: None,
+        })
     }
 
     fn confirm_ssh_policy(&self) -> Result<(), CliError> {
@@ -632,8 +675,8 @@ impl Menu {
                 .into()));
         };
         if self.confirm(self.t(
-            "Подтвердите после проверки нового входа usbssh и независимого доступа через консоль VM. Таймер будет снят.",
-            "Confirm after checking a fresh usbssh login and independent access from the VM console. This cancels the rollback timer.",
+            "Подтвердите после проверки нового входа выбранного пользователя и независимого доступа через локальную консоль. Таймер будет снят.",
+            "Confirm after checking a fresh login for the selected user and independent access from the local console. This cancels the rollback timer.",
         ), "CONFIRM")? {
             self.finish(engine.confirm(&tx.id).map(|_| ()).map_err(|error| error.to_string()))?;
         }
@@ -663,8 +706,8 @@ impl Menu {
             Service::LocalAccount => self.t("Изменится только pam-manager-local-account. Приложения, использующие этот сервис, сразу получат новый результат account.",
                    "This changes only pam-manager-local-account. Applications using it will immediately see the new account result."),
             Service::Sshd => self.t(
-                "Правило для usbssh останется временным до подтверждения. Сохраните доступ к консоли VM и проверьте новое SSH-подключение.",
-                "The usbssh rule is temporary until confirmed. Keep the VM console available and check a fresh SSH connection.",
+                "Правило для выбранного пользователя останется временным до подтверждения. Сохраните доступ к локальной консоли и проверьте новое SSH-подключение.",
+                "The rule for the selected user is temporary until confirmed. Keep the local console available and check a fresh SSH connection.",
             ),
         };
         if self.confirm(message, "APPLY")? {
