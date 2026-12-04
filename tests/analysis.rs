@@ -164,8 +164,8 @@ fn kali_fixture_renders_russian_and_english_entry_points() {
     assert!(en.contains("Graphical sign-in (lightdm)"));
     assert!(en.contains("Password"));
     let status = run(&["--root", root, "status"], &[]);
-    assert!(status.contains("pam_device.so        не установлен"));
-    assert!(status.contains("pam_phone.so         не установлен"));
+    assert!(status.contains("USB-помощник") && !status.contains("pam_device.so"));
+    assert!(!status.contains("pam_phone.so"));
     assert!(!status.contains("Вход по USB настроен"));
 }
 

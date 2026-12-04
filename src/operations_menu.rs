@@ -25,11 +25,11 @@ pub(crate) struct Menu {
 }
 
 impl Menu {
-    fn t(&self, ru: &'static str, en: &'static str) -> &'static str {
+    pub(crate) fn t(&self, ru: &'static str, en: &'static str) -> &'static str {
         self.tr.choose(ru, en)
     }
 
-    fn choose(&self, title: &str, entries: &[&str]) -> Result<String, CliError> {
+    pub(crate) fn choose(&self, title: &str, entries: &[&str]) -> Result<String, CliError> {
         println!("\n{title}\n{}", "─".repeat(terminal_width().min(40)));
         for (index, entry) in entries.iter().enumerate() {
             println!("  {}  {entry}", index + 1);
@@ -38,16 +38,16 @@ impl Menu {
         normalized_prompt(self.t("Выберите пункт: ", "Select: "), self.tr.language())
     }
 
-    fn input(&self, label: &str) -> Result<Option<String>, CliError> {
+    pub(crate) fn input(&self, label: &str) -> Result<Option<String>, CliError> {
         prompt(label, self.tr.language()).map(|value| (!value.is_empty()).then_some(value))
     }
 
-    fn wait(&self) -> Result<(), CliError> {
+    pub(crate) fn wait(&self) -> Result<(), CliError> {
         let _ = self.input(self.t("0 — назад: ", "0 — back: "))?;
         Ok(())
     }
 
-    fn finish(&self, result: Result<(), String>) -> Result<(), CliError> {
+    pub(crate) fn finish(&self, result: Result<(), String>) -> Result<(), CliError> {
         match result {
             Ok(()) => println!("{}", self.color.green(self.t("Готово.", "Done."))),
             Err(message) => println!(
@@ -59,7 +59,7 @@ impl Menu {
         self.wait()
     }
 
-    fn confirm(&self, explanation: &str, word: &str) -> Result<bool, CliError> {
+    pub(crate) fn confirm(&self, explanation: &str, word: &str) -> Result<bool, CliError> {
         println!("{}", self.color.yellow(explanation));
         let label = format!(
             "{} {word}: ",
@@ -72,7 +72,7 @@ impl Menu {
         Ok(confirmed)
     }
 
-    fn root(&self) -> bool {
+    pub(crate) fn root(&self) -> bool {
         if rustix::process::geteuid().is_root() {
             true
         } else {
@@ -344,52 +344,31 @@ impl Menu {
             }
             match choice.as_str() {
                 "1" => self.finish(usb_views::run(&UsbCommand::List, self.tr))?,
-                "2" | "3" => {
-                    let Some(path) = self.input(self.t(
-                        "1/2 Точка монтирования USB (Enter — отмена): ",
-                        "1/2 USB mount point (Enter to cancel): ",
-                    ))?
+                "2" => {
+                    let Some(path) =
+                        self.input(self.t("Точка монтирования USB: ", "USB mount point: "))?
                     else {
                         continue;
                     };
-                    let Some(user) = self.input(self.t(
-                        "2/2 Имя локального пользователя (Enter — отмена): ",
-                        "2/2 Local username (Enter to cancel): ",
-                    ))?
+                    let Some(user) = self
+                        .input(self.t("Имя локального пользователя: ", "Local account name: "))?
                     else {
                         continue;
                     };
-                    if choice == "3" {
-                        println!(
-                            "{}  {} → {}",
-                            self.t("Регистрация", "Enrollment"),
-                            terminal_text(&path),
-                            terminal_text(&user)
-                        );
-                    }
-                    let action = if choice == "2" { "verify" } else { "enroll" };
-                    let command = match usb_views::parse(
-                        &[action.into(), "--path".into(), path, "--user".into(), user],
+                    let result = usb_views::parse(
+                        &[
+                            "verify".into(),
+                            "--path".into(),
+                            path,
+                            "--user".into(),
+                            user,
+                        ],
                         self.tr,
-                    ) {
-                        Ok(command) => command,
-                        Err(error) => {
-                            self.finish(Err(error))?;
-                            continue;
-                        }
-                    };
-                    if choice == "2"
-                        || self.confirm(
-                            self.t(
-                                "Регистрация запишет данные токена на выбранный носитель.",
-                                "Enrollment writes token data to the selected medium.",
-                            ),
-                            "ENROLL",
-                        )?
-                    {
-                        self.finish(usb_views::run(&command, self.tr))?;
-                    }
+                    )
+                    .and_then(|command| usb_views::run(&command, self.tr));
+                    self.finish(result)?;
                 }
+                "3" => crate::configuration_menu::enroll_usb(self)?,
                 "4" => {
                     let Some(id) = self.input(self.t("ID токена: ", "Token ID: "))? else {
                         continue;

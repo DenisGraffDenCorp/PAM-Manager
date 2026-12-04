@@ -7,8 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const PROJECT_MODULES: [&str; 2] = ["pam_phone.so", "pam_device.so"];
-
 pub fn read_modules(
     root: &SystemRoot,
     services: &[PamServiceInfo],

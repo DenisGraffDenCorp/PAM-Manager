@@ -31,11 +31,20 @@ fn read_error(tr: Translator, error: ReadError) -> CliError {
 }
 
 fn select(tr: Translator, items: &[String], label: &str) -> Result<Option<usize>, CliError> {
+    select_sections(tr, items, label, None)
+}
+
+fn select_sections(
+    tr: Translator,
+    items: &[String],
+    label: &str,
+    divider: Option<(usize, &str)>,
+) -> Result<Option<usize>, CliError> {
     for (index, item) in items.iter().enumerate() {
+        if let Some((_, title)) = divider.filter(|(line, _)| *line == index) {
+            println!("\n{title}");
+        }
         println!("  {}  {item}", index + 1);
-    }
-    if items.is_empty() {
-        println!("{}", tr.choose("Список пуст.", "The list is empty."));
     }
     println!("  0  {}", tr.choose("Назад", "Back"));
     loop {
@@ -63,11 +72,20 @@ pub fn list_services(root: &SystemRoot, tr: Translator) -> Result<(), CliError> 
 
 type ServiceFiles = BTreeMap<String, Result<ServiceFile, ReadError>>;
 
+#[derive(Clone, Copy)]
+enum ServiceView {
+    All,
+    Source,
+    Links,
+    Modules,
+}
+
 fn describe_service(
     root: &SystemRoot,
     name: &str,
     tr: Translator,
     files: &mut ServiceFiles,
+    view: ServiceView,
 ) -> Result<Vec<String>, CliError> {
     let file = files
         .entry(name.into())
@@ -79,19 +97,24 @@ fn describe_service(
         visible(name),
         visible(&file.path.display().to_string())
     );
-    for (index, line) in file.text.lines().enumerate() {
-        println!("{:>4} | {}", index + 1, visible(line));
+    if matches!(view, ServiceView::All | ServiceView::Source) {
+        for (index, line) in file.text.lines().enumerate() {
+            println!("{:>4} | {}", index + 1, visible(line));
+        }
+        if file.text.is_empty() {
+            println!("{}", tr.choose("Файл пуст.", "The file is empty."));
+        } else if !file.text.ends_with('\n') {
+            println!(
+                "{}",
+                tr.choose(
+                    "В конце файла нет перевода строки.",
+                    "No newline at end of file."
+                )
+            );
+        }
     }
-    if file.text.is_empty() {
-        println!("{}", tr.choose("Файл пуст.", "The file is empty."));
-    } else if !file.text.ends_with('\n') {
-        println!(
-            "{}",
-            tr.choose(
-                "В конце файла нет перевода строки.",
-                "No newline at end of file."
-            )
-        );
+    if matches!(view, ServiceView::Source) {
+        return Ok(Vec::new());
     }
     let trace = trace_service(name, |target| {
         files
@@ -106,7 +129,7 @@ fn describe_service(
         .iter()
         .map(|link| link.target.as_str())
         .collect();
-    if !trace.links.is_empty() {
+    if matches!(view, ServiceView::All | ServiceView::Links) && !trace.links.is_empty() {
         println!("\n{}", tr.choose("Связи", "Includes"));
         let mut lines = BTreeSet::new();
         for link in &trace.links {
@@ -123,13 +146,22 @@ fn describe_service(
         for line in lines {
             println!("{line}");
         }
+        if matches!(view, ServiceView::Links) {
+            println!(
+                "{}",
+                tr.choose(
+                    "Стрелка показывает, из какого файла включаются правила.",
+                    "An arrow points to the configuration whose rules are included."
+                )
+            );
+        }
         for target in &targets {
             if let Some(Err(error)) = files.get(*target) {
                 println!("  {}  {}", visible(target), visible(&error.to_string()));
             }
         }
     }
-    if !trace.modules.is_empty() {
+    if matches!(view, ServiceView::All | ServiceView::Modules) && !trace.modules.is_empty() {
         println!(
             "\n{}",
             tr.choose("Модули в конфигурации", "Module references")
@@ -154,7 +186,7 @@ fn describe_service(
 }
 
 pub fn service(root: &SystemRoot, name: &str, tr: Translator) -> Result<(), CliError> {
-    describe_service(root, name, tr, &mut BTreeMap::new()).map(|_| ())
+    describe_service(root, name, tr, &mut BTreeMap::new(), ServiceView::All).map(|_| ())
 }
 
 fn managed_service(name: &str) -> Option<Service> {
@@ -182,14 +214,22 @@ fn browse_service(
     let mut files = BTreeMap::new();
     let mut managed = false;
     while let Some(name) = history.last() {
-        let related = match describe_service(root, name, tr, &mut files) {
-            Ok(related) => related,
+        let file = match files
+            .entry(name.clone())
+            .or_insert_with(|| read_service_file(root, name))
+        {
+            Ok(file) => file,
             Err(error) => {
-                println!("{error}");
+                println!("{}", visible(&error.to_string()));
                 history.pop();
                 continue;
             }
         };
+        println!(
+            "\n{}  {}",
+            visible(name),
+            visible(&file.path.display().to_string())
+        );
         let editable = root
             .is_real_system()
             .then(|| managed_service(name))
@@ -203,7 +243,14 @@ fn browse_service(
                     .and_then(|file| file.as_ref().ok())
                     .is_some_and(|file| service.recognizes_managed_stack(&file.text))
             });
-        let mut items: Vec<_> = related.iter().map(|name| visible(name)).collect();
+        let mut items = vec![
+            tr.choose("Связанные конфигурации", "Related configurations")
+                .to_owned(),
+            tr.choose("Открыть исходный файл", "Open source file")
+                .to_owned(),
+            tr.choose("Модули в конфигурации", "Module references")
+                .to_owned(),
+        ];
         if let Some(service) = editable {
             items.push(
                 match service {
@@ -232,7 +279,26 @@ fn browse_service(
         }
         println!();
         match select(tr, &items, tr.choose("Открыть: ", "Open: "))? {
-            Some(index) if index == related.len() => {
+            Some(0) => {
+                let related = describe_service(root, name, tr, &mut files, ServiceView::Links)?;
+                if let Some(index) = select(
+                    tr,
+                    &related.iter().map(|name| visible(name)).collect::<Vec<_>>(),
+                    tr.choose("Связанный файл: ", "Related file: "),
+                )? {
+                    history.push(related[index].clone());
+                }
+            }
+            Some(index @ (1 | 2)) => {
+                let view = if index == 1 {
+                    ServiceView::Source
+                } else {
+                    ServiceView::Modules
+                };
+                describe_service(root, name, tr, &mut files, view)?;
+                Menu { tr, color }.wait()?;
+            }
+            Some(3) => {
                 if let Some(service) = editable {
                     manage(service, tr, color)?;
                     files.clear();
@@ -247,7 +313,7 @@ fn browse_service(
                     }
                 }
             }
-            Some(index) => history.push(related[index].clone()),
+            Some(_) => unreachable!(),
             None => {
                 history.pop();
             }
@@ -282,7 +348,14 @@ pub fn services_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<
             }
         }
         println!("\n/etc/pam.d");
-        match select(tr, &items, tr.choose("Сервис: ", "Service: "))? {
+        let divider = (!create.is_empty()).then_some((
+            names.len(),
+            tr.choose(
+                "Прикладные сервисы PAM Manager",
+                "PAM Manager application services",
+            ),
+        ));
+        match select_sections(tr, &items, tr.choose("Сервис: ", "Service: "), divider)? {
             Some(index) if index >= names.len() => manage(create[index - names.len()], tr, color)?,
             Some(index) => {
                 browse_service(root, names[index].clone(), tr, color)?;

@@ -198,7 +198,7 @@ try:
 
     names = run(f"{PROGRAM} services", root=False).splitlines()
     card = names.index("sshd") + 1
-    view = menu([1, card, 0, 0, 0], root=False)
+    view = menu([1, card, 2, 0, 0, 0, 0], root=False)
     assert all(f"{num:>4} | {line}" in view for num, line in enumerate(original.splitlines(), 1))
     change = int(re.search(r"^\s*(\d+)\s+Change sign-in rules$", view, re.M)[1])
     before_ids = {t["id"] for t in transactions()}

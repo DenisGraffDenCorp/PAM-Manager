@@ -2,7 +2,7 @@ use crate::access::build_user_access;
 use crate::model::{
     Distribution, FindingSeverity, ModuleFinding, ModuleState, PamAnalysis, PamStatus,
 };
-use crate::modules::{read_modules, PROJECT_MODULES};
+use crate::modules::read_modules;
 use crate::packages::{PackageOwnerResolver, SystemPackageOwnerResolver};
 use crate::paths::SystemRoot;
 use crate::services::read_services;
@@ -25,7 +25,7 @@ pub fn analyze_with(root: &SystemRoot, resolver: &dyn PackageOwnerResolver) -> R
     let access = build_user_access(root, &services.configurations, &users);
     let project_modules = modules
         .iter()
-        .filter(|module| PROJECT_MODULES.contains(&module.name.as_str()))
+        .filter(|module| module.package_owner.as_deref() == Some("pam-manager"))
         .cloned()
         .collect();
     let status = PamStatus {

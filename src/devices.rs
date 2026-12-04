@@ -70,6 +70,17 @@ pub fn collect_devices(root: &SystemRoot) -> Result<DeviceInventory> {
     collect_devices_with(root, &provider)
 }
 
+pub fn collect_devices_basic(root: &SystemRoot) -> Result<DeviceInventory> {
+    collect_devices_with(
+        root,
+        &SystemDevicePropertyProvider {
+            root: root.clone(),
+            udevadm: None,
+            blkid: None,
+        },
+    )
+}
+
 pub fn collect_devices_with(
     root: &SystemRoot,
     provider: &dyn DevicePropertyProvider,

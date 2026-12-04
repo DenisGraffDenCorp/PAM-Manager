@@ -81,7 +81,7 @@ fn module_view_includes_originating_service_and_arguments() {
 fn zero_from_linked_configuration_returns_to_starting_file() {
     let (_, names) = run("tests/kaliroot", "en", &["services"], None);
     let service = names.lines().position(|name| name == "lightdm").unwrap() + 1;
-    let input = format!("1\n{service}\n1\n0\n0\n0\n0\n");
+    let input = format!("1\n{service}\n1\n1\n0\n0\n0\n0\n");
     let (ok, output) = run("tests/kaliroot", "en", &[], Some(&input));
     let lightdm = "lightdm  /etc/pam.d/lightdm";
     let common = "common-account  /etc/pam.d/common-account";

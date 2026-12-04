@@ -1,5 +1,4 @@
 use crate::model::Distribution;
-use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -147,11 +146,8 @@ fn is_pam_core_package(package: &str) -> bool {
 }
 
 fn find_executable(name: &str) -> Option<PathBuf> {
-    env::var_os("PATH").and_then(|paths| {
-        env::split_paths(&paths)
-            .map(|directory| directory.join(name))
-            .find(|path| path.is_file())
-    })
+    let path = Path::new("/usr/bin").join(name);
+    path.is_file().then_some(path)
 }
 
 #[cfg(test)]

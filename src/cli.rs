@@ -5,12 +5,12 @@ use crate::preferences::PreferenceStore;
 use crate::render::{table, Color, Column};
 use crate::runtime_views::{self, RuntimeCommand};
 use crate::usb_views::{self, UsbCommand};
-use pam_manager::analysis::analyze;
+use pam_manager::analysis::{analyze, analyze_with, detect_distribution};
 use pam_manager::devices::{collect_devices, refresh_device};
 use pam_manager::locale::{Language, Translator};
 use pam_manager::metadata::MetadataScope;
 use pam_manager::model::*;
-use pam_manager::modules::PROJECT_MODULES;
+
 use pam_manager::paths::SystemRoot;
 use pam_manager::update::{check_update, InstallSource, UpdateChannel};
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,15 +181,18 @@ pub fn run(args: Vec<String>) -> Result<(), CliError> {
             Ok(())
         }
         Command::Status | Command::Access => {
-            let analysis = analyze(&root).map_err(|error| read_error(language, error))?;
+            let analysis = quick_analysis(&root).map_err(|error| read_error(language, error))?;
             if options.command == Command::Access {
                 println!("{}", access_view(&analysis, translator));
             } else {
                 println!(
                     "{}",
                     status_view(
+                        &root,
                         &analysis,
-                        collect_devices(&root).ok().map(|value| value.devices.len()),
+                        pam_manager::devices::collect_devices_basic(&root)
+                            .ok()
+                            .map(|value| value.devices.len()),
                         translator,
                         color
                     )
@@ -321,8 +324,8 @@ fn interactive(
         let choice = normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), language)?;
         let result = match choice.as_str() {
             "1" => pam_browser::services_menu(root, tr, color),
-            "2" => pam_browser::modules_menu(root, tr, color),
-            "3" => interactive_users(root, tr),
+            "2" => crate::configuration_menu::modules(root, &menu),
+            "3" => interactive_users(root, &menu),
             "4" => usb_menu(root, tr, color),
             "5" if root.is_real_system() => menu.activity().map(|_| ()),
             "5" => pause_view(
@@ -355,6 +358,7 @@ fn interactive(
                 Ok(())
             }
             "8" => interactive_update(tr),
+            "9" => crate::configuration_menu::sign_in(root, &menu),
             "0" | "q" | "quit" => return Ok(()),
             _ => continue,
         };
@@ -376,6 +380,8 @@ fn usb_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(), CliEr
     let entries = [
         tr.choose("Подключённые USB-носители", "Connected USB storage"),
         tr.choose("USB-токены", "USB tokens"),
+        tr.choose("Профили устройств", "Device profiles"),
+        tr.choose("Телефон Android", "Android phone"),
     ];
     loop {
         println!(
@@ -393,6 +399,12 @@ fn usb_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(), CliEr
             }
             "2" if root.is_real_system() => {
                 (crate::operations_menu::Menu { tr, color }).tokens()?;
+            }
+            "3" if root.is_real_system() => {
+                crate::configuration_menu::profiles(&crate::operations_menu::Menu { tr, color })?;
+            }
+            "4" if root.is_real_system() => {
+                crate::configuration_menu::phone(&crate::operations_menu::Menu { tr, color })?
             }
             "0" | "" | "b" | "q" | "quit" => return Ok(()),
             _ => {}
@@ -426,11 +438,19 @@ fn tools_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(), Cli
                 (crate::operations_menu::Menu { tr, color }).policy()?;
             }
             "1" | "2" | "3" | "4" | "5" => {
-                let analysis = analyze(root).map_err(|error| read_error(tr.language(), error))?;
+                let analyzed = if option == "4" {
+                    analyze(root)
+                } else {
+                    quick_analysis(root)
+                };
+                let analysis = analyzed.map_err(|error| read_error(tr.language(), error))?;
                 let view = match option.as_str() {
                     "1" => status_view(
+                        root,
                         &analysis,
-                        collect_devices(root).ok().map(|data| data.devices.len()),
+                        pam_manager::devices::collect_devices_basic(root)
+                            .ok()
+                            .map(|data| data.devices.len()),
                         tr,
                         color,
                     ),
@@ -562,11 +582,25 @@ fn update_view(tr: Translator) -> String {
     )
 }
 
-fn interactive_users(root: &SystemRoot, tr: Translator) -> Result<(), CliError> {
-    let (_, users) =
-        pam_manager::users::read_users(root).map_err(|error| read_error(tr.language(), error))?;
+fn interactive_users(
+    root: &SystemRoot,
+    menu: &crate::operations_menu::Menu,
+) -> Result<(), CliError> {
+    let tr = menu.tr;
     let mut all = false;
     loop {
+        let (_, users) = pam_manager::users::read_users(root)
+            .map_err(|error| read_error(tr.language(), error))?;
+        if root.is_real_system() {
+            println!(
+                "{}",
+                tr.choose(
+                    "n  Создать локальную учётную запись",
+                    "n  Create local account"
+                )
+            );
+        }
+
         separate_screen();
         println!("{}", users_view(&users, all, true, tr));
         let prompt = if all {
@@ -582,6 +616,10 @@ fn interactive_users(root: &SystemRoot, tr: Translator) -> Result<(), CliError> 
         };
         let selection = normalized_prompt(prompt, tr.language())?;
         match selection.as_str() {
+            "n" if root.is_real_system() => {
+                crate::configuration_menu::create_user(menu)?;
+                continue;
+            }
             "a" => {
                 all = !all;
                 continue;
@@ -623,10 +661,34 @@ fn interactive_devices(root: &SystemRoot, tr: Translator) -> Result<bool, CliErr
             if let Some(selected) = inventory.devices.get(index.saturating_sub(1)) {
                 let id = selected.scan_id.clone();
                 match refresh_device(root, &id).map_err(|error| read_error(tr.language(), error))? {
-                    Some(device) => pause_view(
-                        &device_views::device_detail(&device, tr, terminal_width()),
-                        tr.language(),
-                    )?,
+                    Some(device) => {
+                        let mut view = device_views::device_detail(&device, tr, terminal_width());
+                        if root.is_real_system() {
+                            let identity =
+                                pam_manager::device_profiles::UsbIdentity::from_device(&device);
+                            let status = match (pam_manager::device_profiles::profiles(), identity)
+                            {
+                                (Ok(profiles), Ok(identity)) => profiles
+                                    .iter()
+                                    .find(|profile| profile.identity.matches(&identity))
+                                    .map(|profile| {
+                                        crate::operations_menu::terminal_text(&profile.label)
+                                    })
+                                    .unwrap_or_else(|| {
+                                        tr.choose("не сохранён", "not saved").into()
+                                    }),
+                                _ => tr
+                                    .choose("сведения недоступны", "status unavailable")
+                                    .into(),
+                            };
+                            view.push_str(&format!(
+                                "\n{} {}",
+                                tr.choose("Локальный профиль:", "Local profile:"),
+                                status
+                            ));
+                        }
+                        pause_view(&view, tr.language())?
+                    }
                     None => println!(
                         "{}",
                         tr.choose(
@@ -640,7 +702,14 @@ fn interactive_devices(root: &SystemRoot, tr: Translator) -> Result<bool, CliErr
     }
 }
 
+fn quick_analysis(root: &SystemRoot) -> pam_manager::Result<PamAnalysis> {
+    let resolver =
+        pam_manager::packages::SystemPackageOwnerResolver::detect(detect_distribution(root), false);
+    analyze_with(root, &resolver)
+}
+
 fn status_view(
+    root: &SystemRoot,
     analysis: &PamAnalysis,
     storage_count: Option<usize>,
     tr: Translator,
@@ -653,22 +722,18 @@ fn status_view(
         .filter(|finding| finding.severity == FindingSeverity::Error)
         .count()
         + analysis.status.parse_issue_count;
-    let project = PROJECT_MODULES
-        .iter()
-        .map(|name| {
-            let installed = analysis
-                .modules
-                .iter()
-                .any(|module| module.name == *name && module.path.is_some());
-            let state = if installed {
-                color.green(tr.choose("установлен", "installed"))
-            } else {
-                tr.choose("не установлен", "not installed").into()
-            };
-            format!("{name:<20} {state}")
-        })
-        .collect::<Vec<_>>()
-        .join("\n    ");
+    let project = if pam_manager::components::usb_installed(root) {
+        color.green(tr.choose(
+            "установлен пакетом pam-manager",
+            "installed by the pam-manager package",
+        ))
+    } else {
+        tr.choose(
+            "установка пакетом не подтверждена",
+            "package installation unverified",
+        )
+        .into()
+    };
     let distribution = match analysis.distribution {
         Distribution::Arch => "Arch Linux",
         Distribution::Kali => "Kali Linux",
@@ -678,7 +743,7 @@ fn status_view(
     format!("{}\n{}\n{}: {}\n\n{}\n  {:<30} {}\n\n{}\n  {:<30} {}\n  {:<30} {}\n\nPAM\n  {}\n    {}\n\n  {:<30} {}\n\nUSB\n  {:<30} {}",
         tr.choose("Статус", "Status"), line(), tr.choose("Дистрибутив", "Distribution"), distribution, tr.choose("Пользователи", "Users"), tr.choose("Обычные учётные записи", "Regular accounts"), analysis.status.regular_accounts,
         tr.choose("Вход", "Sign-in"), tr.choose("Точки входа", "Entry points"), analysis.status.entry_points, tr.choose("Пользователи с USB", "Users with USB"), analysis.status.users_with_usb,
-        tr.choose("Модули проекта", "Project modules"), project, tr.choose("Ошибки", "Errors"), if errors == 0 { color.green("0") } else { color.red(errors.to_string()) },
+        tr.choose("USB-помощник PAM Manager", "PAM Manager USB helper"), project, tr.choose("Ошибки", "Errors"), if errors == 0 { color.green("0") } else { color.red(errors.to_string()) },
         tr.choose("Доступные накопители", "Available storage devices"), storage_count.map(|value| value.to_string()).unwrap_or_else(|| "—".into()))
 }
 
@@ -1108,11 +1173,12 @@ fn main_menu(tr: Translator) -> String {
         tr.choose("Управление PAM", "Manage PAM"),
         tr.choose("PAM-модули", "PAM modules"),
         tr.choose("Пользователи и группы", "Users and groups"),
-        tr.choose("USB-аутентификация", "USB authentication"),
+        tr.choose("Устройства и токены", "Devices and tokens"),
         tr.choose("События и журнал", "Events and journal"),
         tr.choose("Дополнительные инструменты", "Additional tools"),
         tr.choose("Язык", "Language"),
         tr.choose("Обновление", "Update"),
+        tr.choose("Настройка входа", "Configure sign-in"),
     ]
     .into_iter()
     .enumerate()

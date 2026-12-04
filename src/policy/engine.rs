@@ -408,7 +408,17 @@ impl Engine {
                     self.apply_with_validator(plan, &super::ssh_guard::SshValidator, failpoint)
                 }
             }
-            Service::Test => self.apply_with_validator(plan, &PamValidator, failpoint),
+            Service::Test => {
+                self.root()?;
+                let _package =
+                    if cfg!(feature = "system-package") && !cfg!(feature = "policy-test-hooks") {
+                        Some(super::ssh_guard::package_lock()?)
+                    } else {
+                        None
+                    };
+                self.apply_with_validator(plan, &PamValidator, failpoint)
+            }
+
             Service::LocalAccount => {
                 let mode = if plan.desired == LOCAL_ENABLED {
                     LocalAccountMode::Enabled
@@ -757,6 +767,10 @@ impl Engine {
                         .into(),
                 );
             }
+        }
+        if !crate::components::usb_references(&crate::paths::SystemRoot::real_system())?.is_empty()
+        {
+            return Err("restore PAM configurations that reference the USB helper before changing its package".into());
         }
         if self
             .transactions()?
