@@ -36,18 +36,36 @@ for package in "$old" "$new"; do
   [[ $(dpkg-deb -f "$package" Architecture) == amd64 ]]
   mkdir "$tmp/control"
   dpkg-deb -e "$package" "$tmp/control"
-  [[ $(find "$tmp/control" -mindepth 1 -printf '%P\n') == control ]]
-  rm -- "$tmp/control/control"
+  controls=$(find "$tmp/control" -mindepth 1 -printf '%P
+' | sort)
+  if [[ $package == "$old" ]]; then
+    [[ $controls == control ]]
+  else
+    [[ $controls == "$(printf '%s
+' control postinst postrm preinst prerm)" ]]
+    for script in postinst postrm preinst prerm; do
+      [[ -f $tmp/control/$script && -x $tmp/control/$script ]]
+      dash -n "$tmp/control/$script"
+    done
+  fi
+  rm -- "$tmp/control/"*
   rmdir "$tmp/control"
   listing=$(dpkg-deb --fsys-tarfile "$package" | tar -tf -)
   while IFS= read -r path; do
     case "$path" in
       ./|./usr/|./usr/bin/|./usr/lib/|./usr/share/|./usr/share/doc/|\
       ./usr/bin/pam-manager|./usr/lib/pam-manager/|./usr/lib/pam-manager/pam-manager-usb|\
-      ./usr/lib/pam-manager/pam-manager-pam-probe|./usr/share/doc/pam-manager/*) ;;
+      ./usr/lib/pam-manager/pam-manager-pam-probe|./usr/share/doc/pam-manager/*|\
+      ./usr/lib/systemd/|./usr/lib/systemd/system/|./usr/lib/systemd/system/ssh.service.d/|\
+      ./usr/lib/systemd/system/pam-manager-ssh-recovery.service|\
+      ./usr/lib/systemd/system/ssh.service.d/pam-manager-ssh-recovery.conf) ;;
       *) printf 'Unexpected package entry: %s\n' "$path" >&2; exit 1 ;;
     esac
   done <<<"$listing"
+  if [[ $package == "$new" ]]; then
+    grep -Fxq './usr/lib/systemd/system/pam-manager-ssh-recovery.service' <<<"$listing"
+    grep -Fxq './usr/lib/systemd/system/ssh.service.d/pam-manager-ssh-recovery.conf' <<<"$listing"
+  fi
 done
 dpkg --compare-versions "$(dpkg-deb -f "$old" Version)" lt "$(dpkg-deb -f "$new" Version)"
 snapshot > "$tmp/before"
