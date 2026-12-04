@@ -207,14 +207,17 @@ Bluetooth authentication, GUI, daemon, telemetry или AD. USB-защита с�
 ## USB factor: isolated PAM test
 
 USB token enrollment/verification/list/revoke и отдельный `pam-manager-test` service
-описаны в [docs/USB-AUTH.md](docs/USB-AUTH.md). Реальные sshd/sudo/login paths
-остаются без USB requirement. Токен содержит random bearer secret; serial/UUID
-не являются authentication secret. Physical USB passthrough ещё не проверен.
+описаны в [docs/USB-AUTH.md](docs/USB-AUTH.md). Пакетное правило для существующего
+`sshd` проверено в VM Debian 13, Kali Rolling и Arch Linux с эмулированным
+съёмным USB. Проверены вход по ключу и паролю с токеном и без него, ручной
+откат, восстановление после сбоя процесса и перезагрузки. Токен содержит случайный
+секрет. Serial и UUID служат идентификаторами.
 
 ## Транзакции PAM
 
 Меню управления позволяет создать, приостановить и восстановить отдельный
 `pam-manager-local-account`, а также изменить тестовую политику
-`pam-manager-test`. Остальные файлы открываются для просмотра.
-Расширенные команды и отдельный сценарий SSH описаны в
+`pam-manager-test`. В поддерживаемых пакетных установках меню также настраивает
+и восстанавливает USB-правило `sshd`. Остальные системные стеки доступны для
+просмотра. Действия и ограничения описаны в
 [документации транзакций](docs/PAM-POLICY.md).

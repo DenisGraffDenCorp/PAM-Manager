@@ -44,15 +44,21 @@ gpg_sign() {
   index=$suite/main/binary-amd64
   apt-ftparchive packages pool > "$index/Packages"
   gzip -n -c "$index/Packages" > "$index/Packages.gz"
+  release_time=$(date +%s)
   apt-ftparchive -o APT::FTPArchive::Release::Origin=PAM-Manager \
+    -o "APT::FTPArchive::Release::Date=$(date -Ru -d "@$release_time")" \
     -o APT::FTPArchive::Release::Label=PAM-Manager \
     -o APT::FTPArchive::Release::Suite=preview \
     -o APT::FTPArchive::Release::Codename=preview \
     -o APT::FTPArchive::Release::Architectures=amd64 \
     -o APT::FTPArchive::Release::Components=main \
     -o APT::FTPArchive::Release::Acquire-By-Hash=yes \
-    -o "APT::FTPArchive::Release::Valid-Until=$(date -Ru -d '+30 days')" \
-    release "$suite" > "$suite/Release"
+    release "$suite" > release.unsigned
+  {
+    printf 'Valid-Until: %s\n' "$(date -Ru -d "@$((release_time + 30 * 86400))")"
+    cat release.unsigned
+  } > "$suite/Release"
+  rm -- release.unsigned
   mkdir -p "$index/by-hash/SHA256" "$index/by-hash/SHA512"
   for file in Packages Packages.gz; do
     install -m644 "$index/$file" "$index/by-hash/SHA256/$(sha256sum "$index/$file" | cut -d' ' -f1)"

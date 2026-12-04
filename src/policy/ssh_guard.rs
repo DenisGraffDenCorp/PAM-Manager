@@ -158,7 +158,7 @@ const ARCH_HOOK: &str = "90-pam-manager-ssh-guard.hook";
 const ARCH_GUARD: &str = include_str!("../../packaging/arch/90-pam-manager-ssh-guard.hook");
 
 pub(super) fn arch_hook_lock() -> Result<File, Error> {
-    crate::state::State::open(Path::new("/var/lib/pam-manager/package"))?.lock("ssh.lock")
+    crate::state::State::open(Path::new("/run/pam-manager-package"))?.lock("ssh.lock")
 }
 
 fn verify_package_protection() -> Result<(), Error> {

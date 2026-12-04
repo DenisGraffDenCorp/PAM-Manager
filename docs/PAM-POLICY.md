@@ -218,7 +218,7 @@ records transaction IDs/hashes and evidence paths.
 
 Mount and enroll a removable USB token for a local user through **USB
 authentication**. Sign in on a Linux virtual console with a separate
-administrator account and start `sudo pam-manager`. Open **Manage PAM → sshd →
+administrator account and start `sudo /usr/bin/pam-manager`. Open **Manage PAM → sshd →
 Change sign-in rules → Set up SSH USB protection**. Select the local account and
 token, review the exact diff, then apply. Test a new SSH login as that user and
 select **Confirm after testing a fresh SSH login**. Other users keep their
@@ -239,6 +239,11 @@ original or managed candidate. If another administrator changes the file, the
 backup is damaged, or systemd recovery fails, use the console to inspect and
 resolve the conflict. A committed rule continues to require the removable
 medium when the user signs in. Mount it at the registered path after reboot.
+
+Tests in Debian 13, Kali Rolling and Arch Linux VMs covered SSH password and
+key logins with and without the token, manual rollback, process termination,
+and boot recovery. The tests used emulated removable USB storage. Physical USB
+passthrough remains unverified.
 
 The existing source-build VM fixture uses `usbssh` and a test-medium binding.
 That fixture continues to require its explicit lab marker and VM recovery.
