@@ -41,6 +41,7 @@ pub struct UserInfo {
     pub home: String,
     pub shell: String,
     pub groups: Vec<String>,
+    pub supplementary_groups: Vec<String>,
     pub category: UserCategory,
     pub shell_listed: Option<bool>,
 }

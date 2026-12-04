@@ -27,6 +27,12 @@ fetch apt/dists/preview/Release.gpg "$tmp/Release.gpg"
 gpgv --keyring "$tmp/apt.gpg" --output "$tmp/signed-release" "$tmp/InRelease"
 gpgv --keyring "$tmp/apt.gpg" "$tmp/Release.gpg" "$tmp/Release"
 cmp "$tmp/signed-release" "$tmp/Release"
+issued=$(sed -n 's/^Date: //p' "$tmp/Release")
+expires=$(sed -n 's/^Valid-Until: //p' "$tmp/Release")
+[[ -n $issued && -n $expires ]]
+issued=$(date -u -d "$issued" +%s)
+expires=$(date -u -d "$expires" +%s)
+[[ $((expires - issued)) -eq $((30 * 86400)) && $expires -gt $(date +%s) ]]
 index=main/binary-amd64
 index_hash=$(awk -v name="$index/Packages.gz" '
   /^[^[:space:]]/ { sha256 = ($0 == "SHA256:") }

@@ -24,6 +24,10 @@ check_payload() {
       .BUILDINFO|.MTREE|.PKGINFO|usr/|usr/bin/|usr/lib/|usr/share/|usr/share/doc/|usr/share/licenses/|\
       usr/bin/pam-manager|usr/lib/pam-manager/|usr/lib/pam-manager/pam-manager-usb|\
       usr/lib/pam-manager/pam-manager-pam-probe|\
+      usr/lib/systemd/|usr/lib/systemd/system/|usr/lib/systemd/system/sshd.service.d/|\
+      usr/lib/systemd/system/pam-manager-ssh-recovery.service|\
+      usr/lib/systemd/system/sshd.service.d/pam-manager-ssh-recovery.conf|\
+      usr/share/libalpm/|usr/share/libalpm/hooks/|usr/share/libalpm/hooks/90-pam-manager-ssh-guard.hook|\
       usr/share/licenses/pam-manager/|usr/share/licenses/pam-manager/LICENSE|\
       usr/share/licenses/pam-manager/musl-COPYRIGHT|\
       usr/share/doc/pam-manager/|usr/share/doc/pam-manager/*.md|\
@@ -32,6 +36,11 @@ check_payload() {
       *) printf 'Unexpected package entry: %s\n' "$entry" >&2; return 1 ;;
     esac
   done <<< "$listing"
+  if [[ $package == "$new" ]]; then
+    grep -Fxq 'usr/lib/systemd/system/pam-manager-ssh-recovery.service' <<<"$listing"
+    grep -Fxq 'usr/lib/systemd/system/sshd.service.d/pam-manager-ssh-recovery.conf' <<<"$listing"
+    grep -Fxq 'usr/share/libalpm/hooks/90-pam-manager-ssh-guard.hook' <<<"$listing"
+  fi
 }
 
 snapshot() {
@@ -92,7 +101,13 @@ verify_install "$new" "$new_version"
 rm -- "$work/cargo/bin/pam-manager"
 [[ $(PATH="$work/cargo/bin:/usr/bin" command -v pam-manager) == /usr/bin/pam-manager ]]
 
-printf '5\n4\nb\nb\n8\nb\n9\nb\n0\n' | \
+printf '0\n' | runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color > "$work/main"
+if grep -q 'Manage PAM' "$work/main"; then
+  keys='6\n6\n0\n0\n5\n0\n4\n2\n0\n0\n0\n'
+else
+  keys='5\n4\nb\nb\n8\nb\n9\nb\n0\n'
+fi
+printf '%b' "$keys" | \
   runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color > "$work/menus"
 for label in 'Transactions and recovery status' 'SSH notifications' 'USB tokens [root]'; do
   grep -Fq -- "$label" "$work/menus"

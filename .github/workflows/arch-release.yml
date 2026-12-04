@@ -212,7 +212,8 @@ jobs:
 
           Verify SHA-256 against SHA256SUMS. To verify build provenance, use gh attestation verify <package-file> --repo DenisGraffDenCorp/PAM-Manager.
 
-          Installation leaves PAM, sudoers and SSH configuration untouched. Physical USB and production PAM deployments have limited validation. The sshd USB gate is restricted to an explicit Debian disposable-VM test.
+          Installation leaves PAM, sudoers and SSH configuration untouched. Supported packaged sshd configurations can opt in to USB protection for one local account from a separate administrator's Linux virtual console. Debian 13, Kali Rolling and Arch Linux VM tests covered password and public-key sign-in with and without the token, manual rollback, process termination and boot recovery. The tests used emulated removable USB storage. Physical USB passthrough remains unverified.
+          Before upgrading or removing PAM Manager, restore the original SSH rule from the local console.
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --prerelease --title "PAM Manager $GITHUB_REF_NAME" \

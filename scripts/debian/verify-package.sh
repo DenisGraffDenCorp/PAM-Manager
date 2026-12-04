@@ -36,18 +36,36 @@ for package in "$old" "$new"; do
   [[ $(dpkg-deb -f "$package" Architecture) == amd64 ]]
   mkdir "$tmp/control"
   dpkg-deb -e "$package" "$tmp/control"
-  [[ $(find "$tmp/control" -mindepth 1 -printf '%P\n') == control ]]
-  rm -- "$tmp/control/control"
+  controls=$(find "$tmp/control" -mindepth 1 -printf '%P
+' | sort)
+  if [[ $package == "$old" ]]; then
+    [[ $controls == control ]]
+  else
+    [[ $controls == "$(printf '%s
+' control postinst postrm preinst prerm)" ]]
+    for script in postinst postrm preinst prerm; do
+      [[ -f $tmp/control/$script && -x $tmp/control/$script ]]
+      dash -n "$tmp/control/$script"
+    done
+  fi
+  rm -- "$tmp/control/"*
   rmdir "$tmp/control"
   listing=$(dpkg-deb --fsys-tarfile "$package" | tar -tf -)
   while IFS= read -r path; do
     case "$path" in
       ./|./usr/|./usr/bin/|./usr/lib/|./usr/share/|./usr/share/doc/|\
       ./usr/bin/pam-manager|./usr/lib/pam-manager/|./usr/lib/pam-manager/pam-manager-usb|\
-      ./usr/lib/pam-manager/pam-manager-pam-probe|./usr/share/doc/pam-manager/*) ;;
+      ./usr/lib/pam-manager/pam-manager-pam-probe|./usr/share/doc/pam-manager/*|\
+      ./usr/lib/systemd/|./usr/lib/systemd/system/|./usr/lib/systemd/system/ssh.service.d/|\
+      ./usr/lib/systemd/system/pam-manager-ssh-recovery.service|\
+      ./usr/lib/systemd/system/ssh.service.d/pam-manager-ssh-recovery.conf) ;;
       *) printf 'Unexpected package entry: %s\n' "$path" >&2; exit 1 ;;
     esac
   done <<<"$listing"
+  if [[ $package == "$new" ]]; then
+    grep -Fxq './usr/lib/systemd/system/pam-manager-ssh-recovery.service' <<<"$listing"
+    grep -Fxq './usr/lib/systemd/system/ssh.service.d/pam-manager-ssh-recovery.conf' <<<"$listing"
+  fi
 done
 dpkg --compare-versions "$(dpkg-deb -f "$old" Version)" lt "$(dpkg-deb -f "$new" Version)"
 snapshot > "$tmp/before"
@@ -89,7 +107,13 @@ install -d "$tmp/display$multiarch"
 cp -a "$multiarch/security" "$tmp/display$multiarch/"
 runuser -u nobody -- /usr/bin/pam-manager --root "$tmp/display" --lang en service lightdm > "$tmp/lightdm"
 grep -q lightdm "$tmp/lightdm"
-printf '8\nb\n9\nb\n5\n4\nb\nb\nq\n' |
+printf '0\n' | runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color > "$tmp/main"
+if grep -q 'Manage PAM' "$tmp/main"; then
+  keys='5\n0\n4\n2\n0\n0\n6\n6\n0\n0\n0\n'
+else
+  keys='8\nb\n9\nb\n5\n4\nb\nb\nq\n'
+fi
+printf '%b' "$keys" |
   runuser -u nobody -- /usr/bin/pam-manager --lang en --no-color > "$tmp/menu"
 grep -q 'Live events' "$tmp/menu"
 grep -q 'USB tokens' "$tmp/menu"
@@ -110,7 +134,17 @@ install -m600 /usr/share/doc/pam-manager/examples/pam-manager-test-policy.toml "
 /usr/bin/pam-manager --lang en pam plan --policy "$policy_dir/test.toml" --json > "$tmp/plan"
 grep -q '/usr/lib/pam-manager/pam-manager-usb' "$tmp/plan"
 [[ ! -e /etc/pam.d/pam-manager-test ]]
-runuser -u nobody -- /usr/bin/pam-manager --lang en update | tee "$tmp/update"
+for attempt in 1 2 3; do
+  if runuser -u nobody -- /usr/bin/pam-manager --lang en update > "$tmp/update" 2>&1; then
+    break
+  fi
+  cat "$tmp/update"
+  if ! grep -Fq 'GitHub HTTPS request failed' "$tmp/update" || [[ $attempt == 3 ]]; then
+    exit 1
+  fi
+  sleep "$((attempt * 2))"
+done
+cat "$tmp/update"
 grep -q 'Installed via: apt/dpkg' "$tmp/update"
 snapshot | cmp - "$tmp/before"
 apt-get install -y --reinstall --no-install-recommends "$new"

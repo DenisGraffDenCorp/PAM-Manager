@@ -98,22 +98,28 @@ try:
     sftp.close()
     environment = f"/usr/bin/env NO_COLOR=1 COLUMNS=42 XDG_STATE_HOME={SESSION}/state"
     before = run("/usr/bin/sha256sum /etc/pam.d/pam-manager-test /etc/pam.d/sshd", root=True)[0]
-    menu("q\n", ["Журнал, правила и уведомления", "Управление USB-токенами"], lang="ru")
-    menu("", ["Events, rules and notifications"])
-    menu("8\n1\n\n\n\n2\n\n\n\nb\nq\n", ["Recent events", "Failure events", "Done."], root=True)
-    menu(f"8\n4\n{rules}\n\n5\n{rules}\nno\nb\nq\n", ["menu-che", "SSH →", "Action canceled."])
-    menu(f"8\n6\n1\n{rules}\n\n2\n\n3\n\nb\nb\nq\n", ["pamadmin@", "No received notifications.", "pam-manager notify receive"])
+    menu("0\n", ["Управление PAM", "USB-аутентификация"], lang="ru")
+    menu("", ["Events and journal"])
+    menu("5\n1\n0\n2\n0\n0\n0\n", ["Recent events", "Failure events", "Done."], root=True)
+    menu(f"5\n4\n{rules}\n0\n5\n{rules}\nno\n0\n0\n", ["menu-che", "SSH →", "Action canceled."])
+    menu(f"5\n6\n1\n{rules}\n0\n2\n0\n3\n0\n0\n0\n0\n", ["pamadmin@", "No received notifications.", "pam-manager notify receive"])
     payload = json.dumps({"rule_id": "inbox-verification", "event_type": "authentication_success", "result": "success"})
     assert run(f"{environment} {BINARY} notify receive", payload)[0].strip() == "received"
-    menu("8\n6\n2\n\nb\nb\nq\n", ["inbox-", "Success"])
-    menu("9\n1\n\nb\nq\n", ["Root is required."])
-    menu("9\n1\n\n3\n/mnt/unused-menu-test\npamtest\nno\n4\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nno\nb\nq\n", ["Action canceled.", "List tokens"], root=True)
-    menu("9\n2\n/mnt/unused-menu-test\npamtest\n\nb\nq\n", ["USB operation rejected"], root=True)
-    plan_output = menu(f"5\n4\n1\n{POLICY}\n\n2\n\n3\n{POLICY}\nno\n4\ninvalid\n\n5\ninvalid\n\nb\nb\nq\n", ["pam-manager-test", "Plan SHA256", "Action canceled.", "Transaction not found"], root=True)
+    menu("5\n6\n2\n0\n0\n0\n0\n", ["inbox-", "Success"])
+    menu("4\n2\n1\n0\n0\n0\n0\n", ["sudo pam-manager usb list"])
+    menu("4\n2\n1\n0\n3\n/mnt/unused-menu-test\npamtest\nno\n4\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nno\n0\n0\n0\n", ["Action canceled.", "List tokens"], root=True)
+    menu("4\n2\n2\n/mnt/unused-menu-test\npamtest\n0\n0\n0\n0\n", ["No token is enrolled at this path."], root=True)
+    services = run(f"{environment} {BINARY} --lang en services")[0].splitlines()
+    test_service = services.index("pam-manager-test") + 1
+    menu(
+        f"1\n{test_service}\n1\n1\n2\n2\npamtest\n0\n0\n0\n0\n0\n",
+        ["auth requisite pam_exec.so seteuid quiet", "This action requires root."],
+    )
+    plan_output = menu(f"6\n6\n1\n{POLICY}\n0\n2\n0\n3\n{POLICY}\nno\n4\ninvalid\n0\n5\ninvalid\n0\n0\n0\n0\n", ["pam-manager-test", "Plan SHA256", "Action canceled.", "Transaction not found"], root=True)
     assert "Current SHA256" in plan_output
-    menu("7\n\nq\n", ["Check GitHub releases"])
-    long_running("8\n3\n\n\n", "Waiting for")
-    long_running(f"8\n5\n{rules}\nSTART\n", "monitor ready")
+    menu("8\n0\n0\n", ["Check GitHub releases"])
+    long_running("5\n3\n", "Waiting for")
+    long_running(f"5\n5\n{rules}\nSTART\n", "monitor ready")
     assert run("/usr/bin/sha256sum /etc/pam.d/pam-manager-test /etc/pam.d/sshd", root=True)[0] == before
     evidence = {"menu_smoke": "passed", "terminal_columns": 42, "pam_sha256": before.splitlines()}
     (SETUP / "menu-smoke-evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")

@@ -1,7 +1,8 @@
 use super::audit::Audit;
 use super::filesystem::{random_id, Directory};
 use super::{
-    hash, known_rendered_hash, valid_hash, ChangePlan, DesiredPolicy, Service, Snapshot, LIMIT,
+    hash, known_rendered_hash, valid_hash, ChangePlan, DesiredPolicy, LocalAccountMode, Service,
+    Snapshot, LIMIT, LOCAL_ENABLED,
 };
 use crate::{events::EventType, paths, state::Error};
 use serde::{Deserialize, Serialize};
@@ -40,17 +41,36 @@ pub struct Transaction {
     pub reason: String,
     #[serde(default)]
     pub confirmation_deadline: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<String>,
 }
 impl Transaction {
+    fn unfinished(&self) -> bool {
+        !matches!(
+            self.state,
+            TransactionState::Committed | TransactionState::RolledBack
+        )
+    }
+
     fn validate(&self, id: &str) -> Result<(), Error> {
         if self.version != 1
             || self.id != id
             || !valid_id(id)
             || self.path != self.service.path()
             || !valid_hash(&self.after_hash)
-            || (self.service == Service::Test && !known_rendered_hash(&self.after_hash))
+            || !known_rendered_hash(self.service, &self.after_hash)
+            || (self.service == Service::LocalAccount && self.self_test_user != "nobody")
             || (self.service == Service::Sshd
-                && (self.before.is_none() || self.self_test_user != "usbssh"))
+                && (self.before.is_none()
+                    || (self.token_id.is_none() && self.self_test_user != "usbssh")))
+            || self
+                .token_id
+                .as_ref()
+                .is_some_and(|id| self.service != Service::Sshd || !valid_id(id))
+            || self.token_id.is_some() != self.boot_id.is_some()
+            || self.boot_id.as_ref().is_some_and(|id| !valid_id(id))
             || (self.state == TransactionState::PendingConfirmation
                 && (self.service != Service::Sshd || self.confirmation_deadline.is_none()))
             || !valid_hash(&self.policy_source_hash)
@@ -120,28 +140,55 @@ impl Validator for PamValidator {
     }
 }
 pub(crate) fn verify_pam_exec_module() -> Result<(), Error> {
-    let mut found = false;
-    for p in [
-        "/usr/lib/x86_64-linux-gnu/security/pam_exec.so",
-        "/usr/lib/aarch64-linux-gnu/security/pam_exec.so",
-        "/usr/lib/security/pam_exec.so",
+    verify_pam_module("pam_exec.so")
+}
+
+pub(crate) fn verify_pam_module(name: &str) -> Result<(), Error> {
+    for path in [
+        "/usr/lib/x86_64-linux-gnu/security",
+        "/usr/lib/aarch64-linux-gnu/security",
+        "/usr/lib/security",
     ] {
-        if Path::new(p).exists() {
-            let d = Directory::open(
-                Path::new(p).parent().ok_or("module parent missing")?,
-                false,
-                0,
-            )?;
-            if d.read("pam_exec.so", false, 4 * 1024 * 1024)?.is_some() {
-                found = true;
-                break;
-            }
+        let path = Path::new(path);
+        if path.join(name).try_exists()?
+            && Directory::open(path, false, 0)?
+                .read(name, false, 4 * 1024 * 1024)?
+                .is_some()
+        {
+            return Ok(());
         }
     }
-    if !found {
-        return Err("trusted pam_exec.so module not found".into());
+    Err(format!("trusted {name} module not found").into())
+}
+
+struct LocalAccountValidator(LocalAccountMode);
+
+impl Validator for LocalAccountValidator {
+    fn prerequisites(&self, user: &str) -> Result<(), Error> {
+        trusted_executable(Path::new(probe_executable()))?;
+        verify_pam_module("pam_deny.so")?;
+        if self.0 == LocalAccountMode::Enabled {
+            verify_pam_module("pam_localuser.so")?;
+        }
+        if !crate::usb_auth::linux::local_user_exists(user) {
+            return Err("local test account nobody is missing".into());
+        }
+        Ok(())
     }
-    Ok(())
+
+    fn authenticate(&self, user: &str) -> Result<(), Error> {
+        let absent = format!("pm-absent-{}", &random_id()?[..16]);
+        let expected = self.0 == LocalAccountMode::Enabled;
+        // Проверяем результат для существующей и отсутствующей записи.
+        // Профиль «Пауза» должен отклонить обе проверки account.
+        if crate::usb_auth::linux::local_user_exists(&absent)
+            || probe_service(Service::LocalAccount, user)? != expected
+            || probe_service(Service::LocalAccount, &absent)?
+        {
+            return Err("local account PAM check returned an unexpected result".into());
+        }
+        Ok(())
+    }
 }
 pub(crate) fn trusted_executable(path: &Path) -> Result<(), Error> {
     let d = Directory::open(path.parent().ok_or("executable parent missing")?, false, 0)?;
@@ -167,13 +214,25 @@ fn probe_executable() -> &'static str {
     }
 }
 fn probe(user: &str) -> Result<bool, Error> {
+    probe_service(Service::Test, user)
+}
+
+fn probe_service(service: Service, user: &str) -> Result<bool, Error> {
     let executable = probe_executable();
     trusted_executable(Path::new(executable))?;
     let mut command = Command::new(executable);
     if cfg!(feature = "system-package") {
+        if service == Service::LocalAccount {
+            command.arg("--local-account");
+        }
         command.arg(user);
     } else {
-        command.args(["pam-manager-test", user, "authenticate"]);
+        let operation = if service == Service::LocalAccount {
+            "acct_mgmt"
+        } else {
+            "authenticate"
+        };
+        command.args([service.name(), user, operation]);
     }
     let mut child = command
         .env_clear()
@@ -304,8 +363,13 @@ impl Engine {
             return Err("backup hash mismatch; refusing restore".into());
         }
         if t.service == Service::Sshd {
-            let rendered = super::ssh_block::render(std::str::from_utf8(&original)?)?;
-            if hash(rendered.as_bytes()) != t.after_hash {
+            let text = std::str::from_utf8(&original)?;
+            let preserves_stack = match &t.token_id {
+                Some(id) => super::ssh_block::render_package(text, &t.self_test_user, id)
+                    .is_ok_and(|candidate| hash(candidate.as_bytes()) == t.after_hash),
+                None => super::ssh_block::matches_rendered_hash(text, &t.after_hash),
+            };
+            if !preserves_stack {
                 return Err("SSH manifest does not preserve the original stack".into());
             }
         }
@@ -319,11 +383,7 @@ impl Engine {
         Ok(())
     }
     pub fn apply(&self, plan: &ChangePlan) -> Result<Transaction, Error> {
-        if plan.service == Service::Sshd {
-            self.apply_with_validator(plan, &super::ssh_guard::SshValidator, Failpoint::None)
-        } else {
-            self.apply_with_validator(plan, &PamValidator, Failpoint::None)
-        }
+        self.apply_service(plan, Failpoint::None)
     }
     #[cfg(feature = "policy-test-hooks")]
     pub fn apply_test(
@@ -331,10 +391,32 @@ impl Engine {
         plan: &ChangePlan,
         failpoint: Failpoint,
     ) -> Result<Transaction, Error> {
-        if plan.service == Service::Sshd {
-            self.apply_with_validator(plan, &super::ssh_guard::SshValidator, failpoint)
-        } else {
-            self.apply_with_validator(plan, &PamValidator, failpoint)
+        self.apply_service(plan, failpoint)
+    }
+    fn apply_service(&self, plan: &ChangePlan, failpoint: Failpoint) -> Result<Transaction, Error> {
+        match plan.service {
+            Service::Sshd => {
+                if let Some(id) = &plan.token_id {
+                    self.root()?;
+                    let _package = super::ssh_guard::package_lock()?;
+                    self.apply_with_validator(
+                        plan,
+                        &super::ssh_guard::PackageValidator(id),
+                        failpoint,
+                    )
+                } else {
+                    self.apply_with_validator(plan, &super::ssh_guard::SshValidator, failpoint)
+                }
+            }
+            Service::Test => self.apply_with_validator(plan, &PamValidator, failpoint),
+            Service::LocalAccount => {
+                let mode = if plan.desired == LOCAL_ENABLED {
+                    LocalAccountMode::Enabled
+                } else {
+                    LocalAccountMode::Paused
+                };
+                self.apply_with_validator(plan, &LocalAccountValidator(mode), failpoint)
+            }
         }
     }
     fn apply_with_validator(
@@ -391,6 +473,12 @@ impl Engine {
             self_test_user: plan.self_test_user.clone(),
             reason: "planned".into(),
             confirmation_deadline: None,
+            token_id: plan.token_id.clone(),
+            boot_id: plan
+                .token_id
+                .as_ref()
+                .map(|_| super::ssh_guard::boot_id())
+                .transpose()?,
         };
         let d = store.child(&t.id, true)?;
         self.save(&d, &t)?;
@@ -568,7 +656,16 @@ impl Engine {
         )?;
         #[cfg(not(test))]
         {
-            let v = super::ssh_guard::SshValidator;
+            let package;
+            let v: &dyn Validator = if let Some(id) = &t.token_id {
+                if t.boot_id.as_deref() != Some(super::ssh_guard::boot_id()?.as_str()) {
+                    return Err("SSH transaction requires recovery after reboot".into());
+                }
+                package = super::ssh_guard::PackageValidator(id);
+                &package
+            } else {
+                &super::ssh_guard::SshValidator
+            };
             v.prerequisites(&t.self_test_user)?;
             v.authenticate(&t.self_test_user)?;
         }
@@ -622,6 +719,56 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    /// Run before sshd starts. Never recover a transaction belonging to this boot.
+    pub fn recover_boot(&self) -> Result<(), Error> {
+        self.root()?;
+        let current = super::ssh_guard::boot_id()?;
+        for t in self.transactions()? {
+            if t.boot_id.as_ref().is_some_and(|id| id != &current) && t.unfinished() {
+                self.expire(&t.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn package_guard(&self) -> Result<(), Error> {
+        self.root()?;
+        let _package = if cfg!(feature = "arch-package") {
+            Some(super::ssh_guard::arch_hook_lock()?)
+        } else {
+            None
+        };
+        let pam = Directory::open(&self.pam, false, self.uid)?;
+        let installed = pam.read(Service::Sshd.name(), false, LIMIT)?;
+        if let Some((_, bytes)) = installed {
+            let text = std::str::from_utf8(&bytes)?;
+            if [
+                super::ssh_block::BEGIN,
+                super::ssh_block::END,
+                paths::PACKAGED_USB_HELPER,
+            ]
+            .iter()
+            .any(|needle| text.contains(needle))
+            {
+                return Err(
+                    "restore the original sshd PAM rule before changing the PAM Manager package"
+                        .into(),
+                );
+            }
+        }
+        if self
+            .transactions()?
+            .iter()
+            .any(|t| t.token_id.is_some() && t.unfinished())
+        {
+            return Err(
+                "resolve the unfinished SSH transaction before changing the PAM Manager package"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     pub fn recovery_status(&self) -> Result<Vec<(Transaction, String)>, Error> {

@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = pam-manager
+
+[Action]
+Description = Checking PAM Manager SSH rule before package maintenance
+When = PreTransaction
+Exec = /usr/bin/pam-manager --lang en pam package-guard
+AbortOnFail

@@ -1,12 +1,34 @@
-# PAM Policy Transactions — TEST SERVICE ONLY
+# PAM Policy Transactions
 
-The Arch and Debian packages supports applying policy to the isolated `pam-manager-test`
-service at `/etc/pam.d/pam-manager-test`. Preview, installation and ordinary menu
+The Arch and Debian packages support two dedicated stacks. `pam-manager-test`
+is the isolated USB test service. `pam-manager-local-account` is an application
+service for local account checks. Preview, installation and ordinary menu
 navigation leave authentication configuration unchanged. The typed service parser
 rejects `sudo`, `login`, `su`, `common-*`, `system-auth` and display managers.
 
-The prior experimental `sshd` gate is scoped to `usbssh` and the Debian test VM.
-Packaged builds reject SSH apply and confirmation. See the test setup below.
+The Debian 13, Kali Rolling and Arch Linux x86_64 packages support a USB gate
+for an existing `sshd` stack.
+
+## Dedicated local account service
+
+The PAM management menu creates, pauses and restores `pam-manager-local-account`.
+The enabled template uses `pam_localuser.so` for `account`. The paused template
+denies all account checks. Both templates deny `auth`, `password` and `session`.
+A consumer calls `pam_acct_mgmt` only after independently establishing the
+identity it is checking. Applications must treat a missing managed stack as an
+error, since PAM may otherwise select its `other` configuration.
+
+The equivalent CLI policy is:
+
+```toml
+service = "pam-manager-local-account"
+self_test_user = "nobody"
+local_account = "enabled"
+```
+
+Set `local_account = "paused"` for the deny-all account template. The engine
+checks the actual PAM response for `nobody` and an absent username. It refuses to
+overwrite a same-named stack whose contents differ from both known templates.
 
 ## Format / Формат
 
@@ -18,7 +40,9 @@ type = "usb_auth"
 control = "required"
 ```
 
-Exactly one required USB primitive is accepted. Unknown fields, duplicate entries,
+Exactly one USB primitive is accepted. Its control is `required` or `requisite`.
+The optional boolean `quiet` defaults to false and suppresses only the PAM
+conversation message for the helper's failure. Unknown fields, duplicate entries,
 other controls/modules, executables, arguments and paths fail parsing. UTF-8 TOML
 is limited to 16 KiB. The renderer supplies a fixed TEST SERVICE ONLY comment and
 a `pam_exec.so seteuid` entry. The Arch and Debian packages renders
@@ -190,19 +214,36 @@ owner/mode/hardlink guards and a separate process holding the apply lock. Finish
 with a static production rebuild **without** test hooks. The public work report
 records transaction IDs/hashes and evidence paths.
 
-## Debian test VM SSH gate
+## SSH USB protection
 
-The prior VM experiment used a fixed account gate for the `usbssh` test account
-and a root-owned `ssh-gate.toml` binding to its registered virtual token. The
-renderer inserts one block at the Debian account anchor and preserves the other
-bytes of the PAM stack. Apply requires a fresh pinned loopback `pamtest` SSH
-login, a valid token, a valid `sshd` configuration and installed test binaries.
-The root transaction arms a two-minute rollback timer before writing the block.
-`pam confirm ID` requires a valid token and fresh recovery login and cancels the
-timer after saving the committed transaction. If the VM reboots, root can run
-`pam recover-expired` using the persisted deadline and verified original backup.
+Mount and enroll a removable USB token for a local user through **USB
+authentication**. Sign in on a Linux virtual console with a separate
+administrator account and start `sudo /usr/bin/pam-manager`. Open **Manage PAM → sshd →
+Change sign-in rules → Set up SSH USB protection**. Select the local account and
+token, review the exact diff, then apply. Test a new SSH login as that user and
+select **Confirm after testing a fresh SSH login**. Other users keep their
+existing PAM stack. Only one USB rule can be active at a time.
 
-The prior run demonstrated verified-token login, absent/wrong token denial, real
-notifications and manual and timed rollback. The VM retains the restored `sshd`
-configuration. Before uninstalling any binary referenced by an applied policy,
-roll back that policy while the helper and its backup are available.
+Use **Disable the rule and restore the original configuration** from the console
+to restore the verified backup. An independent systemd timer reverts an
+unconfirmed change after two minutes. If the system reboots first, a systemd unit
+restores the original before OpenSSH starts. The package blocks its own
+upgrade and removal while an SSH rule or unfinished SSH transaction remains.
+After restoration, retry the package operation.
+
+The feature requires the stock OpenSSH systemd service with PAM enabled and a
+supported distribution PAM layout. Socket activation, custom service overrides and
+remote root sessions are outside this scope. Keep independent console access
+available after confirmation. The copy on disk must still match the recorded
+original or managed candidate. If another administrator changes the file, the
+backup is damaged, or systemd recovery fails, use the console to inspect and
+resolve the conflict. A committed rule continues to require the removable
+medium when the user signs in. Mount it at the registered path after reboot.
+
+Tests in Debian 13, Kali Rolling and Arch Linux VMs covered SSH password and
+key logins with and without the token, manual rollback, process termination,
+and boot recovery. The tests used emulated removable USB storage. Physical USB
+passthrough remains unverified.
+
+The existing source-build VM fixture uses `usbssh` and a test-medium binding.
+That fixture continues to require its explicit lab marker and VM recovery.

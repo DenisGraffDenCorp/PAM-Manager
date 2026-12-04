@@ -291,7 +291,11 @@ fn access_summary_respects_module_configuration_and_complex_controls() {
 
 fn run(args: &[&str], environment: &[(&str, &str)]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pam-manager"));
-    command.args(args).env("NO_COLOR", "1");
+    command
+        .args(args)
+        .env("NO_COLOR", "1")
+        .env_remove("HOME")
+        .env_remove("XDG_CONFIG_HOME");
     for (key, value) in environment {
         command.env(key, value);
     }
@@ -305,11 +309,16 @@ fn run(args: &[&str], environment: &[(&str, &str)]) -> String {
 }
 
 fn run_interactive(input: &[u8]) -> String {
+    run_interactive_in("ru", input)
+}
+
+fn run_interactive_in(language: &str, input: &[u8]) -> String {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
     let mut child = Command::new(env!("CARGO_BIN_EXE_pam-manager"))
-        .args(["--root", root])
+        .args(["--root", root, "--lang", language])
         .env("NO_COLOR", "1")
-        .env("HOME", tempfile_path("interactive-home"))
+        .env_remove("HOME")
+        .env_remove("XDG_CONFIG_HOME")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -332,79 +341,49 @@ fn access_screen_keeps_user_specific_phone_rules_separate() {
 }
 
 #[test]
-fn pam_group_explanations_are_short_bilingual_and_only_rendered_when_present() {
+fn service_view_shows_real_lines_and_type_without_generic_explanations() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
     let ru = run(&["--root", root, "service", "login"], &[]);
-    for explanation in [
-        "AUTH — проверка личности пользователя при входе",
-        "ACCOUNT — проверка состояния и ограничений учётной записи",
-        "PASSWORD — правила изменения пароля",
-        "SESSION — действия при открытии и закрытии сеанса",
-    ] {
-        assert_eq!(ru.matches(explanation).count(), 1);
-    }
-    assert!(ru.contains("Часть правил подключается"));
-
     let en = run(&["--root", root, "--lang=en", "service", "login"], &[]);
-    for explanation in [
-        "AUTH — user authentication checks",
-        "ACCOUNT — account state and access restrictions",
-        "PASSWORD — password change rules",
-        "SESSION — session setup and cleanup",
-    ] {
-        assert_eq!(en.matches(explanation).count(), 1);
+    assert!(ru.contains("Модули в конфигурации"));
+    assert!(en.contains("Module references"));
+    for output in [ru, en] {
+        assert!(output.contains("3 | auth"));
+        assert!(output.contains("try_first_pass"));
+        assert!(!output.contains("AUTH —"));
     }
-
-    let auth_only = run(&["--root", root, "service", "custom_unknown_service"], &[]);
-    assert!(auth_only.contains("AUTH —"));
-    assert!(!auth_only.contains("ACCOUNT —"));
-    assert!(!auth_only.contains("PASSWORD —"));
-    assert!(!auth_only.contains("SESSION —"));
+    let unknown = run(&["--root", root, "service", "custom_unknown_service"], &[]);
+    assert!(unknown.contains("1 | auth required pam_device.so"));
 }
 
 #[test]
-fn empty_enter_navigates_back_only_from_nested_selection_screens() {
-    let main = run_interactive(b"\nQ\n");
-    assert!(
-        main.matches(concat!("PAM Manager ", env!("CARGO_PKG_VERSION")))
-            .count()
-            >= 2
-    );
-
-    let users = run_interactive(b"2\n\nQ\n");
-    assert_eq!(users.matches("Номер, a — системные").count(), 1);
-    assert!(
-        users
-            .matches(concat!("PAM Manager ", env!("CARGO_PKG_VERSION")))
-            .count()
-            >= 2
-    );
-
-    let modules = run_interactive(b"5\n1\n\nQ\n");
-    assert_eq!(modules.matches("Номер модуля, Enter/b").count(), 1);
-
-    let configurations = run_interactive(b"5\n2\n\nQ\n");
-    assert_eq!(
-        configurations
-            .matches("Номер конфигурации, Enter/b")
-            .count(),
-        1
-    );
-
-    let usb = run_interactive(b"4\n\nQ\n");
-    assert_eq!(usb.matches("Номер, r — обновить, Enter/b").count(), 1);
-
-    let update = run_interactive(b"7\n\nQ\n");
-    assert_eq!(update.matches("Проверить релизы GitHub").count(), 1);
+fn zero_returns_one_level_and_exits_only_from_main_menu() {
+    for (input, marker) in [
+        (b"3\n0\n0\n".as_slice(), "Номер, a — системные"),
+        (b"2\n0\n0\n".as_slice(), "Модуль:"),
+        (b"1\n0\n0\n".as_slice(), "Сервис:"),
+        (b"4\n1\n0\n0\n0\n".as_slice(), "Номер, r — обновить"),
+        (b"8\n0\n0\n".as_slice(), "Проверить релизы GitHub"),
+    ] {
+        let output = run_interactive(input);
+        assert!(output.contains(marker), "{output}");
+        assert_eq!(
+            output
+                .matches(concat!("PAM Manager ", env!("CARGO_PKG_VERSION")))
+                .count(),
+            2
+        );
+    }
 }
 
 #[test]
 fn detail_enter_and_case_insensitive_back_and_exit_keep_their_semantics() {
-    let detail = run_interactive(b"2\n1\n\n\nQ\n");
-    assert!(detail.contains("Учётная запись"));
+    let detail = run_interactive(b"3\n1\n\n\nQ\n");
+    assert!(detail.contains("Основная группа"));
+    assert!(detail.contains("Дополнительные группы"));
     assert!(detail.matches("Пользователи\n").count() >= 2);
 
-    let back = run_interactive(b"2\nB\n0\n");
+    let back = run_interactive(b"3\nB\n0\n");
     assert!(
         back.matches(concat!("PAM Manager ", env!("CARGO_PKG_VERSION")))
             .count()
@@ -425,9 +404,8 @@ fn default_is_russian_and_english_override_translates_semantics() {
         &["--root", root, "--lang", "en", "modules"],
         &[("HOME", &temporary_home)],
     );
-    assert!(en.contains("PAM modules"));
-    assert!(en.contains("REFERENCED IN"));
-    assert!(en.contains("optional module unavailable"));
+    assert!(en.contains("pam_unix.so"));
+    assert!(!en.contains("REFERENCED IN"));
 }
 
 #[test]
@@ -476,14 +454,13 @@ fn persisted_language_is_used_and_uppercase_back_navigation_works() {
 }
 
 #[test]
-fn module_table_preserves_every_reference_without_ellipsis() {
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testroot");
-    let stdout = run(
-        &["--root", root, "--lang=en", "modules"],
-        &[("COLUMNS", "58")],
-    );
+fn advanced_module_table_preserves_every_reference_without_ellipsis() {
+    let stdout = run_interactive_in("en", b"6\n4\n0\n0\n0\n");
     assert!(!stdout.contains('…'));
-    assert_eq!(stdout.matches("PAM modules\n").count(), 1);
+    assert_eq!(
+        stdout.lines().filter(|line| *line == "PAM modules").count(),
+        1
+    );
     assert_eq!(stdout.matches("Findings\n").count(), 1);
     for name in [
         "pam_phone.so",
@@ -522,7 +499,9 @@ fn backup_like_files_are_absent_from_main_configuration_ui() {
     assert!(!services.contains("sddm.bak.20260101"));
     assert!(!services.contains("su.pacnew"));
     assert!(services.contains("custom_unknown_service"));
-    assert!(services.contains("—"));
+    assert!(services
+        .lines()
+        .any(|name| name == "custom_unknown_service"));
 }
 
 #[test]

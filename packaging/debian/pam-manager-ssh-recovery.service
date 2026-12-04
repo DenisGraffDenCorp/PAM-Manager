@@ -1,0 +1,9 @@
+[Unit]
+Description=Recover unconfirmed PAM Manager SSH changes from a previous boot
+Before=ssh.service
+RequiresMountsFor=/etc/pam.d /var/lib/pam-manager
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/pam-manager --lang en pam recover-boot
+NoNewPrivileges=yes

@@ -88,7 +88,17 @@ pub fn evaluate<P: TokenProvider>(
     }
     Ok(Decision::Verified(failed))
 }
-pub fn helper() -> bool {
+pub(crate) fn verify_registration(store: &State, user: &str, id: &str) -> Result<Audit, Error> {
+    let policy = Policy::load(store)?;
+    let registration = policy
+        .tokens
+        .iter()
+        .find(|token| token.id == id && token.user == user && !token.test_medium)
+        .ok_or("SSH token registration missing")?;
+    Ok(verify(&linux::LinuxProvider, registration, user, "sshd"))
+}
+
+pub fn helper(scoped: Option<(&str, &str)>) -> bool {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(4));
         std::process::exit(1);
@@ -102,12 +112,18 @@ pub fn helper() -> bool {
     if service != "sshd" || kind != "account" || !valid_user(&user) {
         return false;
     }
-    if user != "usbssh" {
+    if scoped.is_some_and(|(target, id)| target != user || !valid_id(id)) {
+        return false;
+    }
+    if scoped.is_none() && user != "usbssh" {
         return true;
     }
     let check = || -> Result<Decision, Error> {
         let store = system_store()?;
         let _lock = store.lock("usb.lock")?;
+        if let Some((_, id)) = scoped {
+            return Ok(Decision::Verified(verify_registration(&store, &user, id)?));
+        }
         let binding = Binding::load(&store)?;
         let policy = Policy::load(&store)?;
         evaluate(

@@ -41,6 +41,13 @@ cp -- "$source_dir"/{Cargo.toml,Cargo.lock,README.md,ARCHITECTURE.md} "$work/inp
 cp -- "$license_file" "$work/input/LICENSE"
 cp -- "$root/packaging/pam-probe.c" "$work/input/"
 cp -r -- "$source_dir"/{src,docs,examples} "$work/input/"
+if [[ -f "$source_dir/packaging/arch/90-pam-manager-ssh-guard.hook" ]]; then
+  mkdir -p "$work/input/packaging/arch" "$work/input/ssh-packaging"
+  hook=90-pam-manager-ssh-guard.hook
+  cp -- "$source_dir/packaging/arch/$hook" "$work/input/packaging/arch/"
+  cp -- "$source_dir/packaging/arch/$hook" "$source_dir/packaging/debian/"pam-manager-ssh-recovery.{service,conf} \
+    "$work/input/ssh-packaging/"
+fi
 # Windows source archives may mark directories as read-only.
 find "$work/input" -type d -exec chmod u+rwx {} +
 tar --sort=name --owner=0 --group=0 --numeric-owner \

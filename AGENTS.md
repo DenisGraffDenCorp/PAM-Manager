@@ -2,25 +2,36 @@
 
 ## Product
 
-- PAM Manager is a product, not a disposable teaching script.
-- Its primary flow is user → sign-in entry point → authentication checks → PAM
-  modules → linked factors. PAM and USB technical views are secondary.
-- Version v0.2 is product cleanup plus a read-only access summary, not a new
-  release or a hardware-report milestone.
-- Keep the CLI minimal and understandable; do not add visual noise for decoration.
+- PAM Manager is a practical tool for inspecting and managing Linux PAM.
+- Lead with service → current configuration → supported action → preview →
+  apply or restore. Prioritize usable operations, safety and clear navigation.
+- Use observable Linux data. Keep reports, classifications and reference
+  material secondary and add them only when they help someone act.
+- Deliver small, complete increments. Explain what users can now do and which
+  workflows were actually verified. Preserve compatibility unless the change
+  has a clear reason and migration path.
+- Keep the CLI minimal and understandable.
 - Do not hide important information without a concrete reason.
 - A user who opens a section must be able to see that section's complete data.
 
 ## Safety
 
-- Version v0.2 is read-only with respect to PAM, accounts, packages, module
-  binaries, security files, devices, storage metadata, and every analyzed tree.
-- Never modify real PAM configuration and never add sudo/root operations or automatic fixes.
+- Scope writes to explicitly supported services and actions. Privileged
+  operations require pre-existing Linux privilege, an exact preview and
+  confirmation. Never launch sudo or collect a password inside PAM Manager.
+- For PAM changes use the transaction engine: validate prerequisites, bind the
+  preview to the original file, preserve a verified backup, replace atomically,
+  verify the result and provide rollback and interrupted-operation recovery.
+- Treat sudo, login, SSH and display-manager stacks as critical. Any new write
+  scenario requires isolated tests with a verified access recovery path before
+  being offered. Report evidence at the scope actually tested.
+- Codex works on Windows and available isolated Linux environments. Never modify
+  the user's physical Kali PAM or test lockout scenarios on their machine.
 - Never mount/unmount, reset, format, flash, scan file contents, or issue
   vendor-specific/write commands to a device. Missing attributes are normal.
 - Never present unknown data as confirmed.
-- The only normal application write is its own language preference. `install.sh`
-  is a separate explicit installer for PAM Manager itself and never changes PAM.
+- Read-only views never write PAM or protected account data. `install.sh`
+  installs PAM Manager itself and never changes PAM.
 
 ## Architecture
 
@@ -40,7 +51,9 @@
 - Use clear names and small, focused functions. Avoid giant functions and unnecessary abstraction layers.
 - Comments explain decisions and Linux/PAM-specific behavior, not obvious Rust syntax.
 - Errors include context and platform-specific code remains isolated.
-- Tests use fixtures/fakes and never depend on the current Arch host.
+- Match verification to risk. Use fixtures for collection, parsing and
+  presentation. Verify a PAM write, native PAM result and working rollback in
+  disposable Linux environments, including errors and interrupted operations.
 
 ## CLI
 

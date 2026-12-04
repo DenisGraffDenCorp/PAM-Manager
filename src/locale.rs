@@ -233,8 +233,8 @@ impl Translator {
 
     pub fn language_menu(self) -> &'static str {
         self.choose(
-            "Язык\n\n  1  Русский\n  2  English\n  b  Назад",
-            "Language\n\n  1  Русский\n  2  English\n  b  Back",
+            "Язык\n\n  1  Русский\n  2  English\n  0  Назад",
+            "Language\n\n  1  Русский\n  2  English\n  0  Back",
         )
     }
 
