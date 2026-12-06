@@ -1,5 +1,24 @@
 # PAM Manager development rules
 
+## Branches and releases
+
+- Start new tasks on `develop`, up to date with `origin/develop`. Commit each
+  finished change and push it to `develop` without separate approval. Keep
+  design iterations and other experiments on `develop`.
+- `master` is the approved, tested version. Promote changes only with a GitHub
+  pull request from `develop` to `master`. Check conflicts, run the required CI
+  and verify the exact candidate. Wait for the owner's explicit approval of the
+  PR and candidate commit before merging. A changed candidate needs fresh
+  approval. Never push directly to `master` or bypass its protection.
+- For UI-only work, use formatting, focused UI checks and a package smoke test.
+  For changes to PAM, users, SSH or authentication, use disposable Linux
+  environments and verify authentication, denial cases and recovery. Record
+  that evidence in the PR before asking for approval.
+- `develop` builds experimental `.deb` artifacts in Actions. Keep them out of
+  GitHub Releases and signed repositories. Publish a main release only with
+  explicit owner approval, from the verified `master` commit after merging.
+  Update the signed APT and Pacman repositories only for that approved release.
+
 ## Product
 
 - PAM Manager is a practical tool for inspecting and managing Linux PAM.

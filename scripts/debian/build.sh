@@ -14,6 +14,25 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 stage=$scratch/package
 mkdir -p "$stage/DEBIAN" "$scratch/debian"
+asset_name=pam-manager
+description='Linux PAM inspection, authentication events and scoped policy tools'
+develop_build=${PAM_MANAGER_DEVELOP_BUILD:-}
+if [[ -n $develop_build ]]; then
+  [[ $develop_build =~ ^[1-9][0-9]*\.[1-9][0-9]*$ ]]
+  if [[ $version == *-rc.* ]]; then
+    experimental_version="$version.develop.$develop_build"
+  else
+    experimental_version="$version-develop.$develop_build"
+  fi
+  mkdir "$scratch/source"
+  cp -a -- "$source/." "$scratch/source/"
+  source=$scratch/source
+  sed -i -E "s/^version = \"[^\"]+\"$/version = \"$experimental_version\"/" "$source/Cargo.toml"
+  sed -i "/^name = \"pam-manager\"$/{n;s/^version = .*/version = \"$experimental_version\"/;}" "$source/Cargo.lock"
+  debversion="${debversion%-1}~develop.$develop_build-1"
+  asset_name=pam-manager-experimental
+  description="EXPERIMENTAL develop build of PAM Manager"
+fi
 features=()
 if grep -q '^system-package = ' "$source/Cargo.toml"; then
   features=(--features system-package)
@@ -67,13 +86,14 @@ Installed-Size: $(du -sk "$stage/usr" | cut -f1)
 Depends: $deps, libpam-modules, curl, ca-certificates
 Suggests: systemd, openssh-client, util-linux
 Homepage: https://github.com/DenisGraffDenCorp/PAM-Manager
-Description: Linux PAM inspection, authentication events and scoped policy tools
+Description: $description
  Examine Linux sign-in configuration and activity. USB and isolated PAM
  policy operations require explicit administrator action.
 EOF
 # Keep the release asset name URL-safe. The control version retains Debian's
 # tilde ordering, so an eventual stable 0.3.0 is newer than the candidates.
-asset_version=$(sed 's/~//' <<<"$debversion")
-deb="pam-manager_${asset_version}_amd64.deb"
+asset_version=${debversion/\~/}
+asset_version=${asset_version/\~/-}
+deb="${asset_name}_${asset_version}_amd64.deb"
 dpkg-deb --root-owner-group --build "$stage" "$output/$deb"
 (cd "$output" && sha256sum "$deb" > SHA256SUMS.debian)

@@ -1,0 +1,70 @@
+name: Experimental .deb (develop)
+
+on:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  experimental-deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PAM_MANAGER_DEVELOP_BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check formatting and package scripts
+        run: |
+          cargo fmt --check
+          bash -n scripts/debian/build.sh
+          git diff-tree --check HEAD^ HEAD
+      - name: Build experimental amd64 package on Debian
+        run: |
+          mkdir "$RUNNER_TEMP/deb-source" "$RUNNER_TEMP/deb-output"
+          git archive --format=tar.gz -o "$RUNNER_TEMP/deb-source/current.tar.gz" HEAD
+          docker run --rm --platform linux/amd64 \
+            --env PAM_MANAGER_DEVELOP_BUILD \
+            --mount "type=bind,src=$RUNNER_TEMP/deb-source,dst=/input,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/deb-output,dst=/packages" \
+            docker.io/library/rust@sha256:3ddd9771c00ed2c214d75ba497ad28691ebeaf2279476068dd191cf39b4be033 bash -euo pipefail -c '
+              apt-get update
+              apt-get install -y --no-install-recommends dpkg-dev libpam0g-dev musl-tools
+              rustup target add x86_64-unknown-linux-musl
+              useradd -m builder
+              mkdir /build
+              tar -xzf /input/current.tar.gz -C /build
+              chown -R builder:builder /build /packages
+              export RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/home/builder/.cargo
+              runuser -u builder -- bash /build/scripts/debian/build.sh /build /packages
+            '
+      - name: Install and launch the package on Kali Rolling
+        run: |
+          docker run --rm --platform linux/amd64 \
+            --env PAM_MANAGER_DEVELOP_BUILD -e DEBIAN_FRONTEND=noninteractive \
+            --mount "type=bind,src=$RUNNER_TEMP/deb-output,dst=/packages,readonly" \
+            docker.io/kalilinux/kali-rolling bash -euo pipefail -c '
+              cd /packages
+              sha256sum --strict --check SHA256SUMS.debian
+              package=(/packages/pam-manager-experimental_*.deb)
+              [[ ${#package[@]} == 1 ]]
+              version=$(dpkg-deb -f "${package[0]}" Version)
+              [[ $version == *"~develop.$PAM_MANAGER_DEVELOP_BUILD-1" ]]
+              dpkg --compare-versions "$version" lt "${version%%~develop.*}-1"
+              [[ $(dpkg-deb -f "${package[0]}" Description) == EXPERIMENTAL* ]]
+              apt-get update
+              apt-get install -y --no-install-recommends "${package[0]}"
+              [[ $(dpkg-query -W -f="\${Version}" pam-manager) == "$version" ]]
+              [[ $(pam-manager --version) == *"develop.$PAM_MANAGER_DEVELOP_BUILD" ]]
+            '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pam-manager-experimental-develop-${{ github.run_number }}.${{ github.run_attempt }}-amd64
+          path: |
+            ${{ runner.temp }}/deb-output/pam-manager-experimental_*.deb
+            ${{ runner.temp }}/deb-output/SHA256SUMS.debian
+          if-no-files-found: error

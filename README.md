@@ -146,6 +146,21 @@ arguments, direct include/substack и leading `-`. `Referenced` означает
 
 ## Разработка
 
+`master` содержит последнюю проверенную версию. Новые задачи и итерации
+интерфейса идут в `develop`. Каждый законченный этап сохраняется на GitHub.
+Для перехода в `master` нужен PR из `develop`, проверка конфликтов, успешный CI
+и явное подтверждение владельцем проверенного коммита. Для правок PAM, учётных
+записей, SSH и аутентификации также нужны изолированные испытания входа, отказа
+и восстановления. Выпуск и обновление подписанных APT/Pacman-репозиториев
+требуют отдельного явного разрешения. Полный порядок описан в [AGENTS.md](AGENTS.md).
+
+В [Experimental .deb (develop)](https://github.com/DenisGraffDenCorp/PAM-Manager/actions/workflows/develop-deb.yml?query=branch%3Adevelop)
+откройте успешный запуск и скачайте ZIP в разделе **Artifacts** (нужен вход в
+GitHub). Распакуйте ZIP, проверьте `sha256sum -c SHA256SUMS.debian` и установите
+`sudo apt install ./pam-manager-experimental_*.deb` в тестовой Kali amd64.
+Сборка использует то же имя пакета `pam-manager` и заменяет установленный
+экземпляр при установке. Её Debian-версия ниже соответствующей версии выпуска.
+
 ```bash
 cargo fmt --check
 cargo check --locked
