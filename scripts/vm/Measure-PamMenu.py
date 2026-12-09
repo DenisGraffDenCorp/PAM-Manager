@@ -58,10 +58,18 @@ def measure(binary):
                     cli.wait()
 
     for _ in range(10):
-        flow([("services", 1, "Service: ", "login"),
-              ("PAM file", service, "Open: ", "Includes"),
-              ("linked file", 1, "Open: ", "   1 |")])
-        flow([("module list", 2, "Module: ", "pam_unix.so"),
+        if binary == sys.argv[2]:
+            flow([("services", 1, "Service: ", "login"),
+                  ("PAM file", service, "Open: ", "Open source file"),
+                  (None, 1, "Related file: ", "Includes"),
+                  ("linked file", 1, "Open: ", "Open source file")])
+        else:
+            flow([("services", 1, "Service: ", "login"),
+                  ("PAM file", service, "Open: ", "Includes"),
+                  ("linked file", 1, "Open: ", "   1 |")])
+        flow(([(None, 2, "Select: ", "Installed PAM modules"),
+               ("module list", 2, "Module: ", "pam_unix.so")] if binary == sys.argv[2] else
+              [("module list", 2, "Module: ", "pam_unix.so")]) + [
               ("first module card", module, "Related service: ", "pam_unix.so"),
               (None, 0, "Module: ", None),
               ("repeat module card", module, "Related service: ", "pam_unix.so")])

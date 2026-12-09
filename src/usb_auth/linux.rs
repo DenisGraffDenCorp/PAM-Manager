@@ -48,7 +48,7 @@ pub fn parse_mounts(text: &str) -> Vec<Mount> {
         })
         .collect()
 }
-fn mounts() -> Result<Vec<Mount>, Error> {
+pub fn mounts() -> Result<Vec<Mount>, Error> {
     let mut bytes = Vec::new();
     std::fs::File::open("/proc/self/mountinfo")?
         .take(1048577)

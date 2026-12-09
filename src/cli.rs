@@ -5,12 +5,13 @@ use crate::preferences::PreferenceStore;
 use crate::render::{table, Color, Column};
 use crate::runtime_views::{self, RuntimeCommand};
 use crate::usb_views::{self, UsbCommand};
-use pam_manager::analysis::analyze;
+use pam_manager::analysis::{analyze, analyze_with, detect_distribution};
 use pam_manager::devices::{collect_devices, refresh_device};
 use pam_manager::locale::{Language, Translator};
 use pam_manager::metadata::MetadataScope;
 use pam_manager::model::*;
-use pam_manager::modules::PROJECT_MODULES;
+
+use pam_manager::package_update::{self, PackageError};
 use pam_manager::paths::SystemRoot;
 use pam_manager::update::{check_update, InstallSource, UpdateChannel};
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,15 +182,18 @@ pub fn run(args: Vec<String>) -> Result<(), CliError> {
             Ok(())
         }
         Command::Status | Command::Access => {
-            let analysis = analyze(&root).map_err(|error| read_error(language, error))?;
+            let analysis = quick_analysis(&root).map_err(|error| read_error(language, error))?;
             if options.command == Command::Access {
                 println!("{}", access_view(&analysis, translator));
             } else {
                 println!(
                     "{}",
                     status_view(
+                        &root,
                         &analysis,
-                        collect_devices(&root).ok().map(|value| value.devices.len()),
+                        pam_manager::devices::collect_devices_basic(&root)
+                            .ok()
+                            .map(|value| value.devices.len()),
                         translator,
                         color
                     )
@@ -321,8 +325,8 @@ fn interactive(
         let choice = normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), language)?;
         let result = match choice.as_str() {
             "1" => pam_browser::services_menu(root, tr, color),
-            "2" => pam_browser::modules_menu(root, tr, color),
-            "3" => interactive_users(root, tr),
+            "2" => crate::configuration_menu::modules(root, &menu),
+            "3" => interactive_users(root, &menu),
             "4" => usb_menu(root, tr, color),
             "5" if root.is_real_system() => menu.activity().map(|_| ()),
             "5" => pause_view(
@@ -354,7 +358,8 @@ fn interactive(
                 }
                 Ok(())
             }
-            "8" => interactive_update(tr),
+            "8" => interactive_update(tr, color, root.is_real_system()),
+            "9" => crate::configuration_menu::sign_in(root, &menu),
             "0" | "q" | "quit" => return Ok(()),
             _ => continue,
         };
@@ -376,6 +381,8 @@ fn usb_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(), CliEr
     let entries = [
         tr.choose("Подключённые USB-носители", "Connected USB storage"),
         tr.choose("USB-токены", "USB tokens"),
+        tr.choose("Профили устройств", "Device profiles"),
+        tr.choose("Телефон Android", "Android phone"),
     ];
     loop {
         println!(
@@ -393,6 +400,12 @@ fn usb_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(), CliEr
             }
             "2" if root.is_real_system() => {
                 (crate::operations_menu::Menu { tr, color }).tokens()?;
+            }
+            "3" if root.is_real_system() => {
+                crate::configuration_menu::profiles(&crate::operations_menu::Menu { tr, color })?;
+            }
+            "4" if root.is_real_system() => {
+                crate::configuration_menu::phone(&crate::operations_menu::Menu { tr, color })?
             }
             "0" | "" | "b" | "q" | "quit" => return Ok(()),
             _ => {}
@@ -426,11 +439,19 @@ fn tools_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(), Cli
                 (crate::operations_menu::Menu { tr, color }).policy()?;
             }
             "1" | "2" | "3" | "4" | "5" => {
-                let analysis = analyze(root).map_err(|error| read_error(tr.language(), error))?;
+                let analyzed = if option == "4" {
+                    analyze(root)
+                } else {
+                    quick_analysis(root)
+                };
+                let analysis = analyzed.map_err(|error| read_error(tr.language(), error))?;
                 let view = match option.as_str() {
                     "1" => status_view(
+                        root,
                         &analysis,
-                        collect_devices(root).ok().map(|data| data.devices.len()),
+                        pam_manager::devices::collect_devices_basic(root)
+                            .ok()
+                            .map(|data| data.devices.len()),
                         tr,
                         color,
                     ),
@@ -446,22 +467,140 @@ fn tools_menu(root: &SystemRoot, tr: Translator, color: Color) -> Result<(), Cli
     }
 }
 
-fn interactive_update(tr: Translator) -> Result<(), CliError> {
-    loop {
-        separate_screen();
-        println!("{}", update_view(tr));
-        match normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), tr.language())?.as_str()
-        {
-            "1" => {
-                if let Err(error) = run_update(tr) {
-                    println!("{error}");
-                }
-                let _ = prompt(tr.choose("0 — назад: ", "0 — back: "), tr.language())?;
-            }
-            "" | "b" | "0" | "q" | "quit" => return Ok(()),
-            _ => {}
+fn interactive_update(tr: Translator, color: Color, real_system: bool) -> Result<(), CliError> {
+    separate_screen();
+    println!("{}", update_view(tr));
+    if real_system {
+        if let Err(error) = run_package_update(tr, color) {
+            println!("{error}");
         }
+    } else {
+        println!(
+            "{}",
+            tr.choose(
+                "Обновление доступно только для текущей системы.",
+                "Updates require the running system."
+            )
+        );
     }
+    let _ = prompt(tr.choose("0 — назад: ", "0 — back: "), tr.language())?;
+    Ok(())
+}
+
+fn run_package_update(tr: Translator, color: Color) -> Result<(), CliError> {
+    let explain = |error| package_update_message(tr, error);
+    let source = match package_update::current_source() {
+        Ok(InstallSource::Dpkg) => InstallSource::Dpkg,
+        Ok(InstallSource::Pacman) => InstallSource::Pacman,
+        Ok(other) => {
+            run_update(tr)?;
+            println!("{}", explain(PackageError::Unsupported(other)));
+            return Ok(());
+        }
+        Err(error) => {
+            println!("{}", explain(error));
+            return Ok(());
+        }
+    };
+    let manager = if source == InstallSource::Dpkg {
+        "APT"
+    } else {
+        "Pacman"
+    };
+    let installed = match package_update::package_version(source) {
+        Ok(version) => version,
+        Err(error) => {
+            println!("{}", explain(error));
+            return Ok(());
+        }
+    };
+    println!(
+        "{}: {installed} ({manager})",
+        tr.choose("Установленный пакет", "Installed package")
+    );
+    println!(
+        "{}",
+        tr.choose(
+            "Проверяю подписанный репозиторий PAM Manager…",
+            "Checking the signed PAM Manager repository…"
+        )
+    );
+    let plan = match package_update::check(source) {
+        Ok(plan) => plan,
+        Err(error) => {
+            println!("{}", explain(error));
+            return Ok(());
+        }
+    };
+    if let Some(version) = &plan.available {
+        println!(
+            "{}: {version}",
+            tr.choose("Версия в репозитории", "Repository version")
+        );
+    }
+    if !plan.can_install() {
+        println!("{}", tr.choose(
+            "В подписанном репозитории нет более новой версии для вашего канала. Версия в GitHub Releases может появиться раньше пакетной публикации.",
+            "The signed repository has no newer version for your channel. A GitHub Release can appear before its packages reach the repository."
+        ));
+        return Ok(());
+    }
+    println!(
+        "\n  1  {}\n  0  {}",
+        tr.choose("Установить обновление", "Install update"),
+        tr.choose("Назад", "Back")
+    );
+    if normalized_prompt(tr.choose("Выберите пункт: ", "Select: "), tr.language())? != "1"
+    {
+        return Ok(());
+    }
+    println!(
+        "{}",
+        if source == InstallSource::Dpkg {
+            tr.choose("APT обновит пакет pam-manager. Система может запросить пароль администратора.",
+                  "APT will upgrade the pam-manager package. The system may prompt for administrator authorization.")
+        } else {
+            tr.choose("Pacman выполнит полное обновление Arch (pacman -Syu), включая pam-manager. Проверьте список пакетов перед подтверждением Pacman.",
+                  "Pacman will perform a full Arch upgrade (pacman -Syu), including pam-manager. Review the package list before confirming in Pacman.")
+        }
+    );
+    let menu = crate::operations_menu::Menu { tr, color };
+    if !menu.confirm(
+        tr.choose("Подтвердите установку.", "Confirm installation."),
+        "UPDATE",
+    )? {
+        return Ok(());
+    }
+    match plan.install() {
+        Ok(version) => println!(
+            "{} {version}. {}",
+            tr.choose("Установлена версия", "Installed version"),
+            tr.choose(
+                "Закройте и заново откройте PAM Manager.",
+                "Close and reopen PAM Manager."
+            )
+        ),
+        Err(error) => println!("{}", explain(error)),
+    }
+    Ok(())
+}
+
+fn package_update_message(tr: Translator, error: PackageError) -> String {
+    let message = match error {
+        PackageError::Unsupported(_) => tr.choose("Установка из меню доступна для системного пакета APT или Pacman.", "Installation from the menu requires an APT or Pacman system package."),
+        PackageError::Tool(tool) => return format!("{}: {tool}", tr.choose("Системная утилита отсутствует или не прошла проверку", "System tool is missing or failed its trust check")),
+        PackageError::Source => tr.choose("Подключите официальный подписанный репозиторий PAM Manager по инструкции проекта.", "Connect the official signed PAM Manager repository using the project instructions."),
+        PackageError::Network => tr.choose("Репозиторий недоступен. Проверьте подключение и повторите проверку.", "The repository is unreachable. Check your connection and try again."),
+        PackageError::Trust => tr.choose("Проверка подписи или срока действия не прошла. Проверьте часы, ключ и состояние репозитория. Сохраните проверку подписей включённой.", "Signature or expiry verification failed. Check the clock, key and repository status. Keep signature verification enabled."),
+        PackageError::Locked => tr.choose("Менеджер пакетов занят. Дождитесь окончания другой операции и повторите проверку.", "The package manager is busy. Wait for the other operation and try again."),
+        PackageError::Authorization => tr.choose("Система не предоставила права администратора. Запустите обновление в терминале с доступом к sudo.", "Administrator authorization failed. Run the updater from a terminal with sudo access."),
+        PackageError::SshRule => tr.choose("Замена пакета заблокирована USB-правилом. Восстановите исходную конфигурацию из независимой локальной консоли и повторите обновление.", "A USB rule blocked package replacement. Restore the original configuration from an independent local console and retry."),
+        PackageError::CandidateChanged => tr.choose("Установленный пакет или доступная версия изменились. Проверьте обновления заново.", "The installed package or available version changed. Check for updates again."),
+        PackageError::Failed => tr.choose("Операция пакетного менеджера не завершилась. Устраните причину из его сообщения и повторите проверку.", "The package operation failed. Resolve the package manager's reported error and check again."),
+        PackageError::Verification => tr.choose("Не удалось подтвердить ожидаемую версию пакета.", "Could not verify the expected package version."),
+        PackageError::Unchanged => tr.choose("Менеджер пакетов завершился успешно, но установленная версия не изменилась.", "The package manager reported success, but the installed version did not change."),
+    };
+    message.to_owned()
 }
 
 fn run_update(tr: Translator) -> Result<(), CliError> {
@@ -521,13 +660,9 @@ fn run_update(tr: Translator) -> Result<(), CliError> {
             )
         );
         match result.install_source {
-            InstallSource::Pacman => println!("{}", tr.choose(
-                "С подключённым репозиторием PAM Manager выполните sudo pacman -Syu. Без него установите проверенный пакет релиза через pacman -U.",
-                "With the PAM Manager repository enabled, run sudo pacman -Syu. Otherwise, install the verified release package with pacman -U."
-            )),
-            InstallSource::Dpkg => println!("{}", tr.choose(
-                "С подключённым репозиторием PAM Manager выполните sudo apt update && sudo apt upgrade. Без него установите проверенный .deb из релиза.",
-                "With the PAM Manager repository enabled, run sudo apt update && sudo apt upgrade. Otherwise, install the verified .deb from the release."
+            InstallSource::Pacman | InstallSource::Dpkg => println!("{}", tr.choose(
+                "Откройте «Обновление» в меню. Установить можно ту версию, которая уже появилась в подписанном репозитории.",
+                "Open Update in the menu to install the version available in the signed repository."
             )),
             InstallSource::Cargo => println!("{}", tr.choose(
                 "Следуйте инструкции для вашей системы и уберите старый Cargo executable из PATH.",
@@ -552,21 +687,33 @@ fn run_update(tr: Translator) -> Result<(), CliError> {
 
 fn update_view(tr: Translator) -> String {
     format!(
-        "{}\n{}\n\n{}: {}\n\n  1  {}\n  0  {}",
+        "{}\n{}\n\n{}: {}\n",
         tr.choose("Обновление", "Update"),
         line(),
         tr.choose("Текущая версия", "Current version"),
-        env!("CARGO_PKG_VERSION"),
-        tr.choose("Проверить релизы GitHub", "Check GitHub releases"),
-        tr.choose("Назад", "Back")
+        env!("CARGO_PKG_VERSION")
     )
 }
 
-fn interactive_users(root: &SystemRoot, tr: Translator) -> Result<(), CliError> {
-    let (_, users) =
-        pam_manager::users::read_users(root).map_err(|error| read_error(tr.language(), error))?;
+fn interactive_users(
+    root: &SystemRoot,
+    menu: &crate::operations_menu::Menu,
+) -> Result<(), CliError> {
+    let tr = menu.tr;
     let mut all = false;
     loop {
+        let (_, users) = pam_manager::users::read_users(root)
+            .map_err(|error| read_error(tr.language(), error))?;
+        if root.is_real_system() {
+            println!(
+                "{}",
+                tr.choose(
+                    "n  Создать локальную учётную запись",
+                    "n  Create local account"
+                )
+            );
+        }
+
         separate_screen();
         println!("{}", users_view(&users, all, true, tr));
         let prompt = if all {
@@ -582,6 +729,10 @@ fn interactive_users(root: &SystemRoot, tr: Translator) -> Result<(), CliError> 
         };
         let selection = normalized_prompt(prompt, tr.language())?;
         match selection.as_str() {
+            "n" if root.is_real_system() => {
+                crate::configuration_menu::create_user(menu)?;
+                continue;
+            }
             "a" => {
                 all = !all;
                 continue;
@@ -623,10 +774,34 @@ fn interactive_devices(root: &SystemRoot, tr: Translator) -> Result<bool, CliErr
             if let Some(selected) = inventory.devices.get(index.saturating_sub(1)) {
                 let id = selected.scan_id.clone();
                 match refresh_device(root, &id).map_err(|error| read_error(tr.language(), error))? {
-                    Some(device) => pause_view(
-                        &device_views::device_detail(&device, tr, terminal_width()),
-                        tr.language(),
-                    )?,
+                    Some(device) => {
+                        let mut view = device_views::device_detail(&device, tr, terminal_width());
+                        if root.is_real_system() {
+                            let identity =
+                                pam_manager::device_profiles::UsbIdentity::from_device(&device);
+                            let status = match (pam_manager::device_profiles::profiles(), identity)
+                            {
+                                (Ok(profiles), Ok(identity)) => profiles
+                                    .iter()
+                                    .find(|profile| profile.identity.matches(&identity))
+                                    .map(|profile| {
+                                        crate::operations_menu::terminal_text(&profile.label)
+                                    })
+                                    .unwrap_or_else(|| {
+                                        tr.choose("не сохранён", "not saved").into()
+                                    }),
+                                _ => tr
+                                    .choose("сведения недоступны", "status unavailable")
+                                    .into(),
+                            };
+                            view.push_str(&format!(
+                                "\n{} {}",
+                                tr.choose("Локальный профиль:", "Local profile:"),
+                                status
+                            ));
+                        }
+                        pause_view(&view, tr.language())?
+                    }
                     None => println!(
                         "{}",
                         tr.choose(
@@ -640,7 +815,14 @@ fn interactive_devices(root: &SystemRoot, tr: Translator) -> Result<bool, CliErr
     }
 }
 
+fn quick_analysis(root: &SystemRoot) -> pam_manager::Result<PamAnalysis> {
+    let resolver =
+        pam_manager::packages::SystemPackageOwnerResolver::detect(detect_distribution(root), false);
+    analyze_with(root, &resolver)
+}
+
 fn status_view(
+    root: &SystemRoot,
     analysis: &PamAnalysis,
     storage_count: Option<usize>,
     tr: Translator,
@@ -653,22 +835,18 @@ fn status_view(
         .filter(|finding| finding.severity == FindingSeverity::Error)
         .count()
         + analysis.status.parse_issue_count;
-    let project = PROJECT_MODULES
-        .iter()
-        .map(|name| {
-            let installed = analysis
-                .modules
-                .iter()
-                .any(|module| module.name == *name && module.path.is_some());
-            let state = if installed {
-                color.green(tr.choose("установлен", "installed"))
-            } else {
-                tr.choose("не установлен", "not installed").into()
-            };
-            format!("{name:<20} {state}")
-        })
-        .collect::<Vec<_>>()
-        .join("\n    ");
+    let project = if pam_manager::components::usb_installed(root) {
+        color.green(tr.choose(
+            "установлен пакетом pam-manager",
+            "installed by the pam-manager package",
+        ))
+    } else {
+        tr.choose(
+            "установка пакетом не подтверждена",
+            "package installation unverified",
+        )
+        .into()
+    };
     let distribution = match analysis.distribution {
         Distribution::Arch => "Arch Linux",
         Distribution::Kali => "Kali Linux",
@@ -678,7 +856,7 @@ fn status_view(
     format!("{}\n{}\n{}: {}\n\n{}\n  {:<30} {}\n\n{}\n  {:<30} {}\n  {:<30} {}\n\nPAM\n  {}\n    {}\n\n  {:<30} {}\n\nUSB\n  {:<30} {}",
         tr.choose("Статус", "Status"), line(), tr.choose("Дистрибутив", "Distribution"), distribution, tr.choose("Пользователи", "Users"), tr.choose("Обычные учётные записи", "Regular accounts"), analysis.status.regular_accounts,
         tr.choose("Вход", "Sign-in"), tr.choose("Точки входа", "Entry points"), analysis.status.entry_points, tr.choose("Пользователи с USB", "Users with USB"), analysis.status.users_with_usb,
-        tr.choose("Модули проекта", "Project modules"), project, tr.choose("Ошибки", "Errors"), if errors == 0 { color.green("0") } else { color.red(errors.to_string()) },
+        tr.choose("USB-помощник PAM Manager", "PAM Manager USB helper"), project, tr.choose("Ошибки", "Errors"), if errors == 0 { color.green("0") } else { color.red(errors.to_string()) },
         tr.choose("Доступные накопители", "Available storage devices"), storage_count.map(|value| value.to_string()).unwrap_or_else(|| "—".into()))
 }
 
@@ -1108,11 +1286,12 @@ fn main_menu(tr: Translator) -> String {
         tr.choose("Управление PAM", "Manage PAM"),
         tr.choose("PAM-модули", "PAM modules"),
         tr.choose("Пользователи и группы", "Users and groups"),
-        tr.choose("USB-аутентификация", "USB authentication"),
+        tr.choose("Устройства и токены", "Devices and tokens"),
         tr.choose("События и журнал", "Events and journal"),
         tr.choose("Дополнительные инструменты", "Additional tools"),
         tr.choose("Язык", "Language"),
         tr.choose("Обновление", "Update"),
+        tr.choose("Настройка входа", "Configure sign-in"),
     ]
     .into_iter()
     .enumerate()
@@ -1208,7 +1387,7 @@ mod tests {
                 .command,
             Command::Update
         );
-        assert!(update_view(Translator::new(Language::Russian)).contains("Проверить релизы GitHub"));
-        assert!(update_view(Translator::new(Language::English)).contains("Check GitHub releases"));
+        assert!(update_view(Translator::new(Language::Russian)).contains("Текущая версия"));
+        assert!(update_view(Translator::new(Language::English)).contains("Current version"));
     }
 }

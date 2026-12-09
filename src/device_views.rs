@@ -59,6 +59,10 @@ pub fn devices_view(
 
 pub fn device_detail(device: &UsbStorageDevice, translator: Translator, width: usize) -> String {
     let block = device.block_devices.first();
+    let sysfs = device.scan_id.strip_prefix("usb:").map_or_else(
+        || device.scan_id.clone(),
+        |id| format!("/sys/bus/usb/devices/{id}"),
+    );
     let vid_pid = match (device.usb.vendor_id, device.usb.product_id) {
         (Some(vid), Some(pid)) => format!("{vid:04x}:{pid:04x}"),
         _ => "—".into(),
@@ -83,6 +87,11 @@ pub fn device_detail(device: &UsbStorageDevice, translator: Translator, width: u
             .map(human_size)
             .unwrap_or_else(|| "—".into()),
     );
+    output.push_str(&format!(
+        "\n{:<18} {}",
+        translator.choose("Путь sysfs:", "sysfs path:"),
+        sysfs
+    ));
     output.push_str(&format!(
         "\nUSB\n  {:<16} {}\n  {:<16} {}\n  {:<16} {}\n  {:<16} {}\n\n{:<18} {}\n{:<18} {}",
         "VID:PID",

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod configuration_menu;
 mod device_views;
 mod event_views;
 mod operations_menu;

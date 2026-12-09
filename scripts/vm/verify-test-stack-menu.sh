@@ -52,7 +52,7 @@ grep -Fq 'auth required pam_exec.so seteuid ' "$test_service"
 
 number=$(cli services | awk '$0 == "pam-manager-test" {print NR}')
 [[ -n $number ]]
-printf '1\n%s\n1\n1\n2\n2\n%s\nAPPLY\n0\n0\n0\n0\n0\n' "$number" "$user" | root_cli > "$tmp/changed"
+printf '1\n%s\n4\n1\n2\n2\n%s\nAPPLY\n0\n0\n0\n0\n0\n' "$number" "$user" | root_cli > "$tmp/changed"
 grep -Fq 'Transaction ' "$tmp/changed"
 grep -Fq 'auth requisite pam_exec.so seteuid quiet ' "$test_service"
 sudo pamtester pam-manager-test "$user" authenticate
@@ -60,7 +60,7 @@ if sudo pamtester pam-manager-test pam-ui-unregistered authenticate; then exit 1
 
 # Два отката возвращают сначала прежний вариант, затем отсутствие тестового файла.
 for _ in 1 2; do
-  printf '1\n%s\n1\n2\nROLLBACK\n0\n0\n0\n0\n0\n' "$number" | root_cli > "$tmp/restored"
+  printf '1\n%s\n4\n2\nROLLBACK\n0\n0\n0\n0\n0\n' "$number" | root_cli > "$tmp/restored"
   grep -Fq 'Done.' "$tmp/restored"
 done
 [[ ! -e $test_service ]]
@@ -99,18 +99,18 @@ if sudo pamtester pam-manager-local-account nobody authenticate; then exit 1; fi
 
 number=$(cli services | awk '$0 == "pam-manager-local-account" {print NR}')
 root_cli pam transactions > "$tmp/transactions-before"
-printf '1\n%s\n1\n1\n0\n0\n0\n0\n0\n' "$number" | root_cli > "$tmp/local-noop"
+printf '1\n%s\n4\n1\n0\n0\n0\n0\n0\n' "$number" | root_cli > "$tmp/local-noop"
 grep -Fq 'NO CHANGES' "$tmp/local-noop"
 root_cli pam transactions > "$tmp/transactions-after"
 cmp "$tmp/transactions-before" "$tmp/transactions-after"
 
-printf '1\n%s\n1\n2\nAPPLY\n0\n0\n0\n0\n0\n' "$number" | root_cli > "$tmp/local-paused"
+printf '1\n%s\n4\n2\nAPPLY\n0\n0\n0\n0\n0\n' "$number" | root_cli > "$tmp/local-paused"
 grep -Fq 'Transaction ' "$tmp/local-paused"
 grep -Fxq 'account requisite pam_deny.so' "$local_service"
 if sudo "$probe" --local-account nobody; then exit 1; else [[ $? == 1 ]]; fi
 
 rollback_local() {
-  printf '1\n%s\n1\n3\nROLLBACK\n0\n0\n0\n0\n0\n' "$number" | root_cli > "$tmp/local-restored"
+  printf '1\n%s\n4\n3\nROLLBACK\n0\n0\n0\n0\n0\n' "$number" | root_cli > "$tmp/local-restored"
   grep -Fq 'Done.' "$tmp/local-restored"
 }
 rollback_local

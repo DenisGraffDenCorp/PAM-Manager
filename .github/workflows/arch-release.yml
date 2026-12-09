@@ -207,12 +207,15 @@ jobs:
           done
           cat > notes.md <<'EOF'
           Release candidate for Kali Rolling, Debian 13 and Arch Linux on x86_64.
-          Install or upgrade on Kali/Debian with sudo apt install ./<package-file>.deb.
-          On Arch, use sudo pacman -U ./<package-file>.pkg.tar.zst.
+          With the signed preview repository configured, upgrade on Kali/Debian with `sudo apt update && sudo apt install --only-upgrade pam-manager`. On Arch use `sudo pacman -Syu`.
+          For a local first installation, verify the release assets and use `sudo apt install ./<package-file>.deb` or `sudo pacman -U ./<package-file>.pkg.tar.zst`.
+
+          Once rc.5 is installed, **Update** in the menu checks the signed repository and can install a newer approved package. APT targets pam-manager. On Arch the menu runs a full Pacman upgrade and shows its confirmation prompt.
+          The menu also guides users through USB component installation, token preparation and SSH protection for a selected local account.
 
           Verify SHA-256 against SHA256SUMS. To verify build provenance, use gh attestation verify <package-file> --repo DenisGraffDenCorp/PAM-Manager.
 
-          Installation leaves PAM, sudoers and SSH configuration untouched. Supported packaged sshd configurations can opt in to USB protection for one local account from a separate administrator's Linux virtual console. Debian 13, Kali Rolling and Arch Linux VM tests covered password and public-key sign-in with and without the token, manual rollback, process termination and boot recovery. The tests used emulated removable USB storage. Physical USB passthrough remains unverified.
+          Installation leaves PAM, sudoers and SSH configuration untouched. USB protection supports one local account on a stock, supported OpenSSH systemd service. Use a separate administrator's Linux virtual console to apply, confirm or restore the rule. Previous release tests covered SSH with password and public key, rollback and boot recovery on Debian 13, Kali Rolling and Arch Linux VMs. Physical USB remains unverified. VM tests used emulated removable storage.
           Before upgrading or removing PAM Manager, restore the original SSH rule from the local console.
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \

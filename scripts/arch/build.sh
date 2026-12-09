@@ -41,6 +41,9 @@ cp -- "$source_dir"/{Cargo.toml,Cargo.lock,README.md,ARCHITECTURE.md} "$work/inp
 cp -- "$license_file" "$work/input/LICENSE"
 cp -- "$root/packaging/pam-probe.c" "$work/input/"
 cp -r -- "$source_dir"/{src,docs,examples} "$work/input/"
+if [[ -f "$source_dir/src/package_update.rs" ]]; then
+  install -Dm644 "$source_dir/packaging/keys/arch.asc" "$work/input/packaging/keys/arch.asc"
+fi
 if [[ -f "$source_dir/packaging/arch/90-pam-manager-ssh-guard.hook" ]]; then
   mkdir -p "$work/input/packaging/arch" "$work/input/ssh-packaging"
   hook=90-pam-manager-ssh-guard.hook

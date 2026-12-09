@@ -164,8 +164,8 @@ fn kali_fixture_renders_russian_and_english_entry_points() {
     assert!(en.contains("Graphical sign-in (lightdm)"));
     assert!(en.contains("Password"));
     let status = run(&["--root", root, "status"], &[]);
-    assert!(status.contains("pam_device.so        не установлен"));
-    assert!(status.contains("pam_phone.so         не установлен"));
+    assert!(status.contains("USB-помощник") && !status.contains("pam_device.so"));
+    assert!(!status.contains("pam_phone.so"));
     assert!(!status.contains("Вход по USB настроен"));
 }
 
@@ -363,7 +363,10 @@ fn zero_returns_one_level_and_exits_only_from_main_menu() {
         (b"2\n0\n0\n".as_slice(), "Модуль:"),
         (b"1\n0\n0\n".as_slice(), "Сервис:"),
         (b"4\n1\n0\n0\n0\n".as_slice(), "Номер, r — обновить"),
-        (b"8\n0\n0\n".as_slice(), "Проверить релизы GitHub"),
+        (
+            b"8\n0\n0\n".as_slice(),
+            "Обновление доступно только для текущей системы",
+        ),
     ] {
         let output = run_interactive(input);
         assert!(output.contains(marker), "{output}");
