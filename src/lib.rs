@@ -72,4 +72,5 @@ impl std::error::Error for ReadError {
 
 pub type Result<T> = std::result::Result<T, ReadError>;
 
+pub mod package_update;
 pub mod policy;

@@ -50,10 +50,11 @@ sudo apt install pam-manager
 )
 ~~~
 
-После подключения обычное обновление:
+После подключения откройте «Обновление» в PAM Manager. Для ручного
+обновления одного пакета:
 
 ~~~bash
-sudo apt update && sudo apt upgrade
+sudo apt update && sudo apt install --only-upgrade pam-manager
 /usr/bin/pam-manager --version
 ~~~
 

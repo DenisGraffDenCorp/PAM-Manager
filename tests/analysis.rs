@@ -363,7 +363,10 @@ fn zero_returns_one_level_and_exits_only_from_main_menu() {
         (b"2\n0\n0\n".as_slice(), "Модуль:"),
         (b"1\n0\n0\n".as_slice(), "Сервис:"),
         (b"4\n1\n0\n0\n0\n".as_slice(), "Номер, r — обновить"),
-        (b"8\n0\n0\n".as_slice(), "Проверить релизы GitHub"),
+        (
+            b"8\n0\n0\n".as_slice(),
+            "Обновление доступно только для текущей системы",
+        ),
     ] {
         let output = run_interactive(input);
         assert!(output.contains(marker), "{output}");

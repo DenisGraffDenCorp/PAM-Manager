@@ -1,4 +1,4 @@
-//! Read-only release checks. Installation remains the package manager's responsibility.
+//! Release discovery. Native package updates use the separate package updater.
 use crate::actions::{privileged_process, privileged_process_limit};
 use serde::Deserialize;
 use std::cmp::Ordering;
@@ -203,7 +203,7 @@ fn release_status(
     })
 }
 
-fn trusted_system_command(path: &str) -> bool {
+pub(crate) fn trusted_system_command(path: &str) -> bool {
     let path = Path::new(path);
     std::fs::symlink_metadata(path).is_ok_and(|meta| {
         meta.is_file() && meta.uid() == 0 && meta.mode() & 0o022 == 0 && meta.mode() & 0o111 != 0
@@ -215,7 +215,7 @@ fn trusted_system_command(path: &str) -> bool {
 
 fn pacman_owns(executable: &Path) -> bool {
     const PACMAN: &str = "/usr/bin/pacman";
-    if !trusted_system_command(PACMAN) {
+    if executable != Path::new(crate::paths::PACKAGED_CLI) || !trusted_system_command(PACMAN) {
         return false;
     }
     let args = [
@@ -224,7 +224,7 @@ fn pacman_owns(executable: &Path) -> bool {
         executable.as_os_str().to_os_string(),
     ];
     privileged_process(PACMAN, &args, Duration::from_secs(5))
-        .is_ok_and(|out| out.success && !out.stdout.is_empty())
+        .is_ok_and(|out| out.success && out.stdout == b"pam-manager\n")
 }
 
 fn dpkg_owns(executable: &Path) -> bool {
@@ -288,7 +288,7 @@ fn cargo_owns(executable: &Path, root: &Path) -> bool {
     })
 }
 
-fn install_source(executable: &Path) -> InstallSource {
+pub(crate) fn install_source(executable: &Path) -> InstallSource {
     if pacman_owns(executable) {
         return InstallSource::Pacman;
     }
