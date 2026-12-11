@@ -120,6 +120,9 @@ queries и enrichment через `udevadm info` и `blkid`.
 
 ## Установка и обновление
 
+Первый графический интерфейс GTK4 доступен в ветке `develop`. Для сборки
+и запуска используйте [инструкцию PAM Manager GUI](gui/README.md).
+
 Для Kali Rolling и Debian 13 (amd64) доступен пакет .deb. Для Arch Linux x86_64
 доступен пакет .pkg.tar.zst. Скачайте свой пакет и `SHA256SUMS` из
 [GitHub Releases](https://github.com/DenisGraffDenCorp/PAM-Manager/releases).
