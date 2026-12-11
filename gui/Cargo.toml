@@ -1,6 +1,6 @@
 [package]
 name = "pam-manager-gui"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 
@@ -8,7 +8,7 @@ publish = false
 pam-manager = { path = ".." }
 gtk = { package = "gtk4", version = "0.10" }
 chrono = "0.4"
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [profile.dev]
 debug = 0

@@ -1,4 +1,4 @@
-use crate::widgets::*;
+use crate::{configuration, widgets::*};
 use gtk::prelude::*;
 use pam_manager::{
     analysis::analyze,
@@ -22,7 +22,7 @@ fn diagnostic(name: &str) -> bool {
     matches!(name, "pam-manager-test" | "pam-manager-local-account")
 }
 
-pub fn page(area: &gtk::Box, tr: Translator, open: Open, catalog: Catalog) {
+pub fn page(area: &gtk::Box, tr: Translator, open: Open, follow: Follow, catalog: Catalog) {
     load(
         area,
         tr,
@@ -33,26 +33,35 @@ pub fn page(area: &gtk::Box, tr: Translator, open: Open, catalog: Catalog) {
                 components::usb_installed(&root),
             ))
         },
-        move |area, (data, helper)| render(area, tr, open, catalog, Rc::new(data), helper),
+        move |area, (data, helper)| {
+            render(
+                area,
+                LinkContext {
+                    tr,
+                    open,
+                    follow,
+                    data: Rc::new(data),
+                },
+                catalog,
+                helper,
+            )
+        },
     );
 }
 
-fn render(
-    area: &gtk::Box,
-    tr: Translator,
-    open: Open,
-    catalog: Catalog,
-    data: Rc<PamAnalysis>,
-    helper: bool,
-) {
+fn render(area: &gtk::Box, links: LinkContext, catalog: Catalog, helper: bool) {
+    let tr = links.tr;
+    let open = &links.open;
     let toolbar = row(8);
     toolbar.add_css_class("page-toolbar");
     let body = column(10);
     body.add_css_class("inset");
     let content = column(0);
-    content.append(&toolbar);
+    if matches!(catalog, Catalog::Modules | Catalog::Users) {
+        content.append(&toolbar);
+    }
     content.append(&scrolled(&body));
-    let groups = groups(tr, catalog, &data, helper);
+    let groups = groups(tr, catalog, &links.data, helper);
     let initial = match catalog {
         Catalog::Services => groups
             .first()
@@ -67,15 +76,14 @@ fn render(
     });
     let display = {
         let body = body.downgrade();
-        let data = data.clone();
-        let open = open.clone();
+        let links = links.clone();
         move |selected: Option<String>| {
             let Some(body) = body.upgrade() else { return };
             clear(&body);
             if let Some(key) = selected {
-                details(&body, tr, catalog, &key, &data, &open);
+                details(&body, catalog, &key, &links, None);
             } else if catalog == Catalog::Diagnostics {
-                show_health(&body, tr, &data);
+                show_health(&body, tr, &links.data);
             } else {
                 note(
                     &body,
@@ -89,16 +97,77 @@ fn render(
     };
     display(initial.clone());
     let panel = navigator(tr, groups, initial.as_deref(), display);
-    let layout = split(&panel, &content, &toolbar, tr);
+    let layout = split(&panel, &content, tr);
     layout.set_vexpand(true);
     match catalog {
-        Catalog::Modules => action(&toolbar, tr.choose("Добавить компонент", "Add component"), &open,
-            tr.choose("Установка USB-помощника PAM Manager пока доступна через CLI.", "Installation of the PAM Manager USB helper is currently available through the CLI.")),
-        Catalog::Users => action(&toolbar, tr.choose("Создать пользователя", "Create user"), &open,
-            tr.choose("Создание пользователя через GUI пока недоступно.", "Creating a user is currently unavailable in the GUI.")),
+        Catalog::Modules => {
+            let button = gtk::Button::with_label(
+                tr.choose("Компоненты PAM Manager", "PAM Manager components"),
+            );
+            let links = links.clone();
+            button.connect_clicked(move |_| {
+                let page = column(10);
+                page.append(&heading("pam-manager-usb"));
+                note(&page, tr.choose("USB-помощник запускается системным модулем pam_exec.so. Установка сама по себе не изменяет PAM.", "The system pam_exec.so module launches this USB helper. Installing it alone leaves PAM unchanged."));
+                note(&page, if helper { tr.choose("Установлен пакетом pam-manager.", "Installed by the pam-manager package.") } else { tr.choose("Установка пакетом pam-manager не подтверждена.", "Installation by the pam-manager package could not be verified.") });
+                note(&page, tr.choose("Установка и удаление доступны через CLI.", "Installation and removal are available through the CLI."));
+                (links.follow)(page);
+            });
+            toolbar.append(&button);
+        }
+        Catalog::Users => action(
+            &toolbar,
+            tr.choose("Создать пользователя", "Create user"),
+            open,
+            tr.choose(
+                "Создание пользователя через GUI пока недоступно.",
+                "Creating a user is currently unavailable in the GUI.",
+            ),
+        ),
         _ => {}
     }
     area.append(&layout);
+}
+
+#[derive(Clone)]
+struct LinkContext {
+    tr: Translator,
+    open: Open,
+    follow: Follow,
+    data: Rc<PamAnalysis>,
+}
+
+impl LinkContext {
+    fn connect(
+        &self,
+        tree: &gtk::TreeView,
+        catalog: Catalog,
+        destinations: Vec<(String, Option<usize>)>,
+    ) {
+        let link = self.clone();
+        tree.connect_row_activated(move |_, path, _| {
+            let Some((key, line)) = path
+                .indices()
+                .first()
+                .and_then(|index| destinations.get(*index as usize))
+            else {
+                return;
+            };
+            let page = column(10);
+            details(&page, catalog, key, &link, *line);
+            if page.first_child().is_none() {
+                page.append(&heading(key));
+                note(
+                    &page,
+                    link.tr.choose(
+                        "Объект не найден в прочитанных конфигурациях.",
+                        "The object was not found in the configurations read.",
+                    ),
+                );
+            }
+            (link.follow)(page);
+        });
+    }
 }
 
 pub fn action(area: &gtk::Box, title: &'static str, open: &Open, message: &'static str) {
@@ -212,14 +281,9 @@ fn groups(tr: Translator, catalog: Catalog, d: &PamAnalysis, helper: bool) -> Ve
     }
 }
 
-fn details(
-    body: &gtk::Box,
-    tr: Translator,
-    catalog: Catalog,
-    key: &str,
-    data: &PamAnalysis,
-    open: &Open,
-) {
+fn details(body: &gtk::Box, catalog: Catalog, key: &str, links: &LinkContext, line: Option<usize>) {
+    let tr = links.tr;
+    let data = &links.data;
     match catalog {
         Catalog::Services | Catalog::Diagnostics => {
             if key == "summary" {
@@ -232,18 +296,12 @@ fn details(
                     .find(|f| f.name == name)
                 {
                     body.append(&heading(name));
-                    body.append(&properties(&[
-                        (tr.choose("Путь", "Path"), file.path.display().to_string()),
-                        (
-                            tr.choose("Тип файла", "File type"),
-                            tr.additional_kind(file.kind).into(),
-                        ),
-                    ]));
+                    artifact(body, tr, file);
                 }
             } else if let Some(service) =
                 data.services.configurations.iter().find(|s| s.name == key)
             {
-                service_details(body, tr, service, data, open);
+                service_details(body, service, links, line);
             } else if diagnostic(key) {
                 body.append(&heading(key));
                 note(body, diagnostic_description(tr, key));
@@ -253,9 +311,111 @@ fn details(
                 );
             }
         }
-        Catalog::Modules => module_details(body, tr, key, data),
+        Catalog::Modules => module_details(body, key, links),
         Catalog::Users => user_details(body, tr, key, data),
     }
+}
+
+fn artifact(body: &gtk::Box, tr: Translator, file: &pam_manager::model::AdditionalPamFile) {
+    body.append(&muted(&file.path.display().to_string()));
+    let known = [
+        (
+            ".dpkg-dist",
+            tr.choose(
+                "Новая версия файла, сохранённая dpkg при обновлении.",
+                "New configuration saved by dpkg during an upgrade.",
+            ),
+        ),
+        (
+            ".dpkg-old",
+            tr.choose(
+                "Предыдущая версия файла, сохранённая dpkg.",
+                "Previous configuration saved by dpkg.",
+            ),
+        ),
+        (
+            ".pacnew",
+            tr.choose(
+                "Новая версия файла, сохранённая Pacman при обновлении.",
+                "New configuration saved by Pacman during an upgrade.",
+            ),
+        ),
+        (
+            ".pacsave",
+            tr.choose(
+                "Предыдущая конфигурация, сохранённая Pacman при замене или удалении пакета.",
+                "Previous configuration saved by Pacman during package replacement or removal.",
+            ),
+        ),
+    ]
+    .into_iter()
+    .find_map(|(suffix, description)| {
+        file.name
+            .strip_suffix(suffix)
+            .map(|name| (name, description))
+    });
+    note(
+        body,
+        known.map_or_else(
+            || tr.additional_kind(file.kind),
+            |(_, description)| description,
+        ),
+    );
+    let text = match configuration::read_artifact(&file.path) {
+        Ok(text) => text,
+        Err(error) => {
+            note(body, &error.to_string());
+            return;
+        }
+    };
+    let tabs = tabs();
+    tab(
+        &tabs,
+        tr.choose("Содержимое", "Contents"),
+        &configuration::viewer(tr, &text, None),
+    );
+    if let Some((base, _)) = known {
+        if let Ok(current) = read_service_file(&SystemRoot::real_system(), base) {
+            let comparison = column(6);
+            note(
+                &comparison,
+                if current.text == text {
+                    tr.choose("Содержимое совпадает.", "The contents match.")
+                } else {
+                    tr.choose("Файлы различаются.", "The files differ.")
+                },
+            );
+            let pair = gtk::Paned::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .position(350)
+                .wide_handle(true)
+                .vexpand(true)
+                .build();
+            for (index, (title, contents)) in [
+                (base, current.text.as_str()),
+                (file.name.as_str(), text.as_str()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let pane = column(6);
+                pane.append(&label(title));
+                pane.append(&configuration::viewer(tr, contents, None));
+                if index == 0 {
+                    pair.set_start_child(Some(&pane));
+                } else {
+                    pair.set_end_child(Some(&pane));
+                }
+            }
+            comparison.append(&pair);
+            tab(
+                &tabs,
+                tr.choose("Сравнить с текущим", "Compare with current"),
+                &comparison,
+            );
+        }
+    }
+    body.append(&tabs);
 }
 
 fn diagnostic_description(tr: Translator, key: &str) -> &'static str {
@@ -274,17 +434,18 @@ fn diagnostic_description(tr: Translator, key: &str) -> &'static str {
 
 fn service_details(
     body: &gtk::Box,
-    tr: Translator,
     service: &PamServiceInfo,
-    data: &PamAnalysis,
-    open: &Open,
+    context: &LinkContext,
+    line: Option<usize>,
 ) {
+    let tr = context.tr;
+    let data = &context.data;
     let title = row(12);
     let name = heading(&service.name);
     name.set_hexpand(true);
     title.append(&name);
     if service.name == "sshd" {
-        action(&title, tr.choose("Настроить аутентификацию", "Configure authentication"), open,
+        action(&title, tr.choose("Настроить аутентификацию", "Configure authentication"), &context.open,
             tr.choose("Дополнительная проверка SSH с USB-токеном настраивается через CLI. Применение правил через GUI пока недоступно.",
                 "The additional SSH USB token check is configured through the CLI. Applying rules is currently unavailable in the GUI."));
     }
@@ -309,7 +470,7 @@ fn service_details(
             service.entries.len().to_string(),
         ),
         (
-            tr.choose("Прямые включения", "Direct includes"),
+            tr.choose("Подключённые конфигурации", "Included configurations"),
             if includes.is_empty() {
                 "—".into()
             } else {
@@ -317,7 +478,7 @@ fn service_details(
             },
         ),
         (
-            tr.choose("Замечания разбора", "Parse issues"),
+            tr.choose("Предупреждения при чтении", "Read warnings"),
             service.parse_issues.len().to_string(),
         ),
     ]));
@@ -330,7 +491,7 @@ fn service_details(
     );
     let file = read_service_file(&SystemRoot::real_system(), &service.name);
     match file {
-        Ok(file) => configuration.append(&text_view(&file.text)),
+        Ok(file) => configuration.append(&configuration::viewer(tr, &file.text, line)),
         Err(error) => note(&configuration, &error.to_string()),
     }
     let trace = trace_service(&service.name, |name| {
@@ -345,7 +506,7 @@ fn service_details(
         tr.choose("Подключает", "Includes"),
         tr.choose("Директива", "Directive"),
     ]);
-    for link in trace.links {
+    for link in &trace.links {
         add_row(
             &link_store,
             &[
@@ -355,6 +516,15 @@ fn service_details(
             ],
         );
     }
+    context.connect(
+        &links,
+        Catalog::Services,
+        trace
+            .links
+            .into_iter()
+            .map(|link| (link.target, Some(1)))
+            .collect(),
+    );
     let links_page = column(8);
     if link_store.iter_n_children(None) == 0 {
         note(
@@ -367,19 +537,35 @@ fn service_details(
     let (modules, module_store) = table(&[
         tr.choose("Модуль", "Module"),
         tr.choose("Конфигурация", "Configuration"),
-        tr.choose("Управление", "Control"),
+        tr.choose("Управляющий флаг", "Control flag"),
     ]);
+    let mut destinations = Vec::new();
     for ((name, line), entry) in trace.modules {
         add_row(
             &module_store,
             &[&entry.module, &format!("{name}:{line}"), &entry.control],
         );
+        destinations.push((
+            entry
+                .module
+                .rsplit('/')
+                .next()
+                .unwrap_or(&entry.module)
+                .to_owned(),
+            None,
+        ));
     }
+    context.connect(&modules, Catalog::Modules, destinations);
     tab(&tabs, tr.choose("Модули", "Modules"), &scrolled(&modules));
     body.append(&tabs);
+    if line.is_some() {
+        tabs.set_current_page(Some(1));
+    }
 }
 
-fn module_details(body: &gtk::Box, tr: Translator, key: &str, d: &PamAnalysis) {
+fn module_details(body: &gtk::Box, key: &str, context: &LinkContext) {
+    let tr = context.tr;
+    let d = &context.data;
     if key == "helper" {
         body.append(&heading("pam-manager-usb"));
         note(
@@ -434,7 +620,7 @@ fn module_details(body: &gtk::Box, tr: Translator, key: &str, d: &PamAnalysis) {
         let (tree, store) = table(&[
             tr.choose("Конфигурация", "Configuration"),
             tr.choose("Строка", "Line"),
-            tr.choose("Управление", "Control"),
+            tr.choose("Управляющий флаг", "Control flag"),
         ]);
         for r in &m.references {
             add_row(
@@ -442,6 +628,14 @@ fn module_details(body: &gtk::Box, tr: Translator, key: &str, d: &PamAnalysis) {
                 &[&r.service, &r.line_number.to_string(), &r.control],
             );
         }
+        context.connect(
+            &tree,
+            Catalog::Services,
+            m.references
+                .iter()
+                .map(|r| (r.service.clone(), Some(r.line_number)))
+                .collect(),
+        );
         body.append(&scrolled(&tree));
     }
 }
@@ -503,7 +697,7 @@ fn show_health(body: &gtk::Box, tr: Translator, data: &PamAnalysis) {
             data.status.service_configurations.to_string(),
         ),
         (
-            tr.choose("Замечания разбора", "Parse issues"),
+            tr.choose("Предупреждения при чтении", "Read warnings"),
             data.status.parse_issue_count.to_string(),
         ),
     ]));

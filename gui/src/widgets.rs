@@ -3,6 +3,7 @@ use pam_manager::locale::Translator;
 use std::{cell::RefCell, rc::Rc, sync::mpsc, time::Duration};
 
 pub type Open = Rc<dyn Fn(&str, &str)>;
+pub type Follow = Rc<dyn Fn(gtk::Box)>;
 
 pub fn column(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Vertical, spacing)
@@ -68,21 +69,6 @@ pub fn properties(fields: &[(&str, String)]) -> gtk::Grid {
         grid.attach(&value, 1, index as i32, 1, 1);
     }
     grid
-}
-
-pub fn text_view(text: &str) -> gtk::ScrolledWindow {
-    let view = gtk::TextView::builder()
-        .editable(false)
-        .monospace(true)
-        .cursor_visible(false)
-        .wrap_mode(gtk::WrapMode::None)
-        .top_margin(10)
-        .bottom_margin(10)
-        .left_margin(12)
-        .right_margin(12)
-        .build();
-    view.buffer().set_text(text);
-    scrolled(&view)
 }
 
 pub fn tabs() -> gtk::Notebook {
@@ -231,18 +217,19 @@ pub fn navigator(
     };
     populate("");
     search.connect_search_changed(move |entry| populate(&entry.text()));
-    panel.append(&search);
-    panel.append(&empty);
-    panel.append(&scrolled(&tree));
+    let bar = row(4);
+    search.set_hexpand(true);
+    bar.append(&search);
+    let objects = column(4);
+    objects.set_vexpand(true);
+    objects.append(&empty);
+    objects.append(&scrolled(&tree));
+    panel.append(&bar);
+    panel.append(&objects);
     panel
 }
 
-pub fn split(
-    panel: &gtk::Box,
-    content: &gtk::Box,
-    toolbar: &gtk::Box,
-    tr: Translator,
-) -> gtk::Paned {
+pub fn split(panel: &gtk::Box, content: &gtk::Box, tr: Translator) -> gtk::Paned {
     let split = gtk::Paned::builder()
         .orientation(gtk::Orientation::Horizontal)
         .position(250)
@@ -260,13 +247,40 @@ pub fn split(
     toggle.update_property(&[gtk::accessible::Property::Label(
         tr.choose("Показать или скрыть дерево", "Show or hide the tree"),
     )]);
-    let panel = panel.downgrade();
-    toggle.connect_toggled(move |button| {
-        if let Some(panel) = panel.upgrade() {
-            panel.set_visible(button.is_active());
-        }
-    });
-    toolbar.prepend(&toggle);
+    if let (Some(bar), Some(objects)) = (
+        panel.first_child().and_downcast::<gtk::Box>(),
+        panel.last_child(),
+    ) {
+        let search = bar.first_child().expect("search in navigation bar");
+        let (panel, split, objects, search) = (
+            panel.downgrade(),
+            split.downgrade(),
+            objects.downgrade(),
+            search.downgrade(),
+        );
+        let width = std::cell::Cell::new(250);
+        toggle.connect_toggled(move |button| {
+            let (Some(panel), Some(split), Some(objects), Some(search)) = (
+                panel.upgrade(),
+                split.upgrade(),
+                objects.upgrade(),
+                search.upgrade(),
+            ) else {
+                return;
+            };
+            if button.is_active() {
+                panel.remove_css_class("navigation-folded");
+                split.set_position(width.get());
+            } else {
+                width.set(split.position());
+                panel.add_css_class("navigation-folded");
+                split.set_position(42);
+            }
+            search.set_visible(button.is_active());
+            objects.set_visible(button.is_active());
+        });
+        bar.prepend(&toggle);
+    }
     split
 }
 

@@ -2,12 +2,13 @@
 
 mod activity;
 mod catalog;
+mod configuration;
 mod hardware;
 mod widgets;
 
 use gtk::{gio, glib, prelude::*};
 use pam_manager::locale::{Language, Translator};
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 use widgets::*;
 
 const ID: &str = "io.github.denisgraffdencorp.PamManager";
@@ -74,6 +75,10 @@ fn is_dark(settings: &gtk::Settings) -> bool {
     }
 }
 
+fn dark_appearance() -> bool {
+    gtk::Settings::default().is_some_and(|settings| is_dark(&settings))
+}
+
 fn build(window: &gtk::ApplicationWindow, language: Language) {
     let tr = Translator::new(language);
     let surface = gtk::Stack::new();
@@ -84,28 +89,62 @@ fn build(window: &gtk::ApplicationWindow, language: Language) {
     surface.add_named(&scrolled(&operation), Some("operation"));
     let back = gtk::Button::with_label(tr.choose("← Назад", "← Back"));
     back.set_halign(gtk::Align::Start);
-    let target = column(10);
+    let target = gtk::Stack::builder().vexpand(true).build();
+    let history = Rc::new(RefCell::new(Vec::<String>::new()));
     operation.append(&back);
     operation.append(&target);
-    back.connect_clicked({
-        let surface = surface.downgrade();
-        move |_| {
-            if let Some(surface) = surface.upgrade() {
-                surface.set_visible_child_name("main");
-            }
-        }
-    });
-    let open: Open = Rc::new({
+    let go_back = Rc::new({
         let surface = surface.downgrade();
         let target = target.downgrade();
-        move |title, description| {
+        let back = back.downgrade();
+        let history = history.clone();
+        move || {
             let (Some(surface), Some(target)) = (surface.upgrade(), target.upgrade()) else {
                 return;
             };
-            clear(&target);
-            target.append(&heading(title));
-            target.append(&label(description));
+            let mut history = history.borrow_mut();
+            let Some(current) = history.pop() else {
+                return;
+            };
+            if let Some(back) = back.upgrade() {
+                back.grab_focus();
+            }
+            if let Some(id) = history.last() {
+                target.set_visible_child_name(id);
+            } else {
+                surface.set_visible_child_name("main");
+            }
+            if let Some(page) = target.child_by_name(&current) {
+                target.remove(&page);
+            }
+        }
+    });
+    back.connect_clicked({
+        let go_back = go_back.clone();
+        move |_| go_back()
+    });
+    let follow: Follow = Rc::new({
+        let surface = surface.downgrade();
+        let target = target.downgrade();
+        move |page| {
+            let (Some(surface), Some(target)) = (surface.upgrade(), target.upgrade()) else {
+                return;
+            };
+            let mut history = history.borrow_mut();
+            let id = history.len().to_string();
+            target.add_named(&page, Some(&id));
+            history.push(id.clone());
+            target.set_visible_child_name(&id);
             surface.set_visible_child_name("operation");
+        }
+    });
+    let open: Open = Rc::new({
+        let follow = follow.clone();
+        move |title, description| {
+            let page = column(10);
+            page.append(&heading(title));
+            page.append(&label(description));
+            follow(page);
         }
     });
     let nav = row(2);
@@ -114,6 +153,7 @@ fn build(window: &gtk::ApplicationWindow, language: Language) {
     let select: Rc<dyn Fn(&str)> = Rc::new({
         let pages = pages.downgrade();
         let open = open.clone();
+        let follow = follow.clone();
         let surface = surface.downgrade();
         move |key| {
             let (Some(surface), Some(pages)) = (surface.upgrade(), pages.upgrade()) else {
@@ -130,16 +170,36 @@ fn build(window: &gtk::ApplicationWindow, language: Language) {
                 area.set_vexpand(true);
                 pages.add_named(&area, Some(key));
                 match key {
-                    "services" => {
-                        catalog::page(&area, tr, open.clone(), catalog::Catalog::Services)
-                    }
-                    "modules" => catalog::page(&area, tr, open.clone(), catalog::Catalog::Modules),
-                    "users" => catalog::page(&area, tr, open.clone(), catalog::Catalog::Users),
+                    "services" => catalog::page(
+                        &area,
+                        tr,
+                        open.clone(),
+                        follow.clone(),
+                        catalog::Catalog::Services,
+                    ),
+                    "modules" => catalog::page(
+                        &area,
+                        tr,
+                        open.clone(),
+                        follow.clone(),
+                        catalog::Catalog::Modules,
+                    ),
+                    "users" => catalog::page(
+                        &area,
+                        tr,
+                        open.clone(),
+                        follow.clone(),
+                        catalog::Catalog::Users,
+                    ),
                     "devices" => hardware::page(&area, tr),
                     "journal" => activity::page(&area, tr),
-                    "diagnostics" => {
-                        catalog::page(&area, tr, open.clone(), catalog::Catalog::Diagnostics)
-                    }
+                    "diagnostics" => catalog::page(
+                        &area,
+                        tr,
+                        open.clone(),
+                        follow.clone(),
+                        catalog::Catalog::Diagnostics,
+                    ),
                     _ => {}
                 }
             }
@@ -214,13 +274,9 @@ fn build(window: &gtk::ApplicationWindow, language: Language) {
     }
     menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     menu_item(&menu, &pop, tr.choose("Настройки", "Settings"), {
-        let target = target.downgrade();
-        let surface = surface.downgrade();
+        let follow = follow.clone();
         move || {
-            let (Some(target), Some(surface)) = (target.upgrade(), surface.upgrade()) else {
-                return;
-            };
-            clear(&target);
+            let target = column(10);
             target.append(&heading(tr.choose("Настройки", "Settings")));
             if let Some(settings) = gtk::Settings::default() {
                 let toggle =
@@ -229,7 +285,7 @@ fn build(window: &gtk::ApplicationWindow, language: Language) {
                 toggle.connect_toggled(move |button| set_dark(&settings, button.is_active()));
                 target.append(&toggle);
             }
-            surface.set_visible_child_name("operation");
+            follow(target);
         }
     });
     menu_item(
@@ -255,6 +311,13 @@ fn build(window: &gtk::ApplicationWindow, language: Language) {
     main.append(&nav);
     main.append(&pages);
     window.set_child(Some(&surface));
+    window.remove_action("back");
+    let previous = gio::SimpleAction::new("back", None);
+    previous.connect_activate(move |_, _| go_back());
+    window.add_action(&previous);
+    if let Some(app) = window.application() {
+        app.set_accels_for_action("win.back", &["<Alt>Left"]);
+    }
     if let Some(first) = first {
         first.set_active(true);
     }
