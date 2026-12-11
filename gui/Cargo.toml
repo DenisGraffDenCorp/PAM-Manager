@@ -1,6 +1,6 @@
 [package]
 name = "pam-manager-gui"
-version = "0.2.0"
+version = "0.3.0-rc.6"
 edition = "2021"
 publish = false
 

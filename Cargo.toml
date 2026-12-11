@@ -1,7 +1,8 @@
 [package]
 name = "pam-manager"
-version = "0.3.0-rc.5"
+version = "0.3.0-rc.6"
 edition = "2021"
+default-run = "pam-manager"
 description = "Linux PAM inspection, authentication events and scoped policy tools"
 license = "MIT"
 repository = "https://github.com/DenisGraffDenCorp/PAM-Manager"
@@ -13,6 +14,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "pam-manager"
 path = "src/main.rs"
+
+[[bin]]
+name = "pam-manager-update"
+path = "src/update_helper.rs"
+required-features = ["system-package"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }

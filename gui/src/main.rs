@@ -4,6 +4,7 @@ mod activity;
 mod catalog;
 mod configuration;
 mod hardware;
+mod updates;
 mod widgets;
 
 use gtk::{gio, glib, prelude::*};
@@ -17,6 +18,9 @@ fn main() -> gtk::glib::ExitCode {
     if rustix::process::geteuid().is_root() {
         eprintln!("Запустите pam-manager-gui от обычного пользователя. Run pam-manager-gui as a regular user.");
         return gtk::glib::ExitCode::FAILURE;
+    }
+    if gtk::init().is_err() {
+        return (pam_manager::package_update::NO_GRAPHICAL_DISPLAY as u8).into();
     }
     let app = gtk::Application::builder().application_id(ID).build();
     app.connect_activate(|app| {
@@ -193,6 +197,7 @@ fn build(window: &gtk::ApplicationWindow, language: Language) {
                     ),
                     "devices" => hardware::page(&area, tr),
                     "journal" => activity::page(&area, tr),
+                    "updates" => area.append(&updates::page(tr)),
                     "diagnostics" => catalog::page(
                         &area,
                         tr,
@@ -214,6 +219,7 @@ fn build(window: &gtk::ApplicationWindow, language: Language) {
         ("users", tr.choose("Пользователи", "Users")),
         ("devices", tr.choose("Устройства", "Devices")),
         ("journal", tr.choose("Журнал", "Journal")),
+        ("updates", tr.choose("Обновление", "Updates")),
     ] {
         let button = gtk::ToggleButton::with_label(title);
         if let Some(first) = &first {
@@ -264,7 +270,6 @@ fn build(window: &gtk::ApplicationWindow, language: Language) {
     for (title, message) in [
         (tr.choose("История изменений", "Change history"), tr.choose("История транзакций пока доступна через CLI.", "Transaction history is currently available through the CLI.")),
         (tr.choose("Резервные копии и восстановление", "Backups and recovery"), tr.choose("Проверка резервных копий и восстановление доступны через CLI.", "Backup inspection and recovery are available through the CLI.")),
-        (tr.choose("Обновление программы", "Application update"), tr.choose("Обновление подписанных пакетов доступно через CLI.", "Signed package updates are available through the CLI.")),
         (tr.choose("Проверить PAM", "PAM testing"), tr.choose("Запуск проверок PAM доступен через CLI. Конфигурации можно просмотреть в разделе «Диагностика».", "PAM testing is available through the CLI. Test configurations can be inspected under Diagnostics.")),
     ] {
         menu_item(&menu, &pop, title, {

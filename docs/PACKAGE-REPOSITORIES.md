@@ -61,6 +61,24 @@ sudo apt update && sudo apt install --only-upgrade pam-manager
 Для удаления используйте sudo apt remove pam-manager. Чтобы отключить источник,
 удалите три файла, созданных в блоке подключения.
 
+Пакет содержит консоль и GUI. При обычной установке APT добавляет
+рекомендуемые библиотеки GTK4 и polkit. Обновление из меню rc.5 использует
+только индекс PAM Manager и рассчитывает на уже установленные библиотеки
+рабочего стола. При их отсутствии после обновления индексов выполните
+`sudo apt install --install-recommends pam-manager`.
+
+На сервере используйте `sudo apt install --no-install-recommends pam-manager`.
+Чтобы серверная установка не распаковывала файлы графического интерфейса,
+добавьте следующие строки в `/etc/dpkg/dpkg.cfg.d/90-pam-manager-headless`
+до установки пакета:
+
+~~~text
+path-exclude=/usr/bin/pam-manager-gui
+path-exclude=/usr/lib/pam-manager/pam-manager-update
+path-exclude=/usr/share/applications/io.github.denisgraffdencorp.PamManager.desktop
+path-exclude=/usr/share/polkit-1/actions/org.pam-manager.update.policy
+~~~
+
 ## Arch Linux x86_64
 
 Ключ Arch отдельный. Pacman требует подписи базы и пакетов с доверенными
@@ -104,6 +122,10 @@ sudo pacman -S pam-manager
 удалите созданную строку Include, затем файл /etc/pacman.d/pam-manager.conf.
 Если ключ больше нигде не нужен, удалите его через pacman-key --delete с полным
 fingerprint.
+
+Для GUI используются `gtk4` и `polkit`. Графический сеанс должен запускать
+системный агент polkit. Перед установкой GUI предупреждает, что обычное
+обновление Pacman охватывает всю систему.
 
 ## Подпись, публикация и проверка
 

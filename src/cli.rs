@@ -488,7 +488,7 @@ fn interactive_update(tr: Translator, color: Color, real_system: bool) -> Result
 }
 
 fn run_package_update(tr: Translator, color: Color) -> Result<(), CliError> {
-    let explain = |error| package_update_message(tr, error);
+    let explain = |error| package_update::message(tr, error);
     let source = match package_update::current_source() {
         Ok(InstallSource::Dpkg) => InstallSource::Dpkg,
         Ok(InstallSource::Pacman) => InstallSource::Pacman,
@@ -583,24 +583,6 @@ fn run_package_update(tr: Translator, color: Color) -> Result<(), CliError> {
         Err(error) => println!("{}", explain(error)),
     }
     Ok(())
-}
-
-fn package_update_message(tr: Translator, error: PackageError) -> String {
-    let message = match error {
-        PackageError::Unsupported(_) => tr.choose("Установка из меню доступна для системного пакета APT или Pacman.", "Installation from the menu requires an APT or Pacman system package."),
-        PackageError::Tool(tool) => return format!("{}: {tool}", tr.choose("Системная утилита отсутствует или не прошла проверку", "System tool is missing or failed its trust check")),
-        PackageError::Source => tr.choose("Подключите официальный подписанный репозиторий PAM Manager по инструкции проекта.", "Connect the official signed PAM Manager repository using the project instructions."),
-        PackageError::Network => tr.choose("Репозиторий недоступен. Проверьте подключение и повторите проверку.", "The repository is unreachable. Check your connection and try again."),
-        PackageError::Trust => tr.choose("Проверка подписи или срока действия не прошла. Проверьте часы, ключ и состояние репозитория. Сохраните проверку подписей включённой.", "Signature or expiry verification failed. Check the clock, key and repository status. Keep signature verification enabled."),
-        PackageError::Locked => tr.choose("Менеджер пакетов занят. Дождитесь окончания другой операции и повторите проверку.", "The package manager is busy. Wait for the other operation and try again."),
-        PackageError::Authorization => tr.choose("Система не предоставила права администратора. Запустите обновление в терминале с доступом к sudo.", "Administrator authorization failed. Run the updater from a terminal with sudo access."),
-        PackageError::SshRule => tr.choose("Замена пакета заблокирована USB-правилом. Восстановите исходную конфигурацию из независимой локальной консоли и повторите обновление.", "A USB rule blocked package replacement. Restore the original configuration from an independent local console and retry."),
-        PackageError::CandidateChanged => tr.choose("Установленный пакет или доступная версия изменились. Проверьте обновления заново.", "The installed package or available version changed. Check for updates again."),
-        PackageError::Failed => tr.choose("Операция пакетного менеджера не завершилась. Устраните причину из его сообщения и повторите проверку.", "The package operation failed. Resolve the package manager's reported error and check again."),
-        PackageError::Verification => tr.choose("Не удалось подтвердить ожидаемую версию пакета.", "Could not verify the expected package version."),
-        PackageError::Unchanged => tr.choose("Менеджер пакетов завершился успешно, но установленная версия не изменилась.", "The package manager reported success, but the installed version did not change."),
-    };
-    message.to_owned()
 }
 
 fn run_update(tr: Translator) -> Result<(), CliError> {
@@ -1302,7 +1284,7 @@ fn main_menu(tr: Translator) -> String {
     output
 }
 fn help(tr: Translator) -> String {
-    format!("PAM Manager {} — {}\n\n{}: pam-manager [OPTIONS] [COMMAND]\n\nstatus | users [--all] | access | modules | module NAME\nservices | service NAME | usb | device ID | update\nevents [--user NAME] [--service NAME] [--limit 1..1000]\n       [--since TIME] [--failed | --success] [--json] [--follow]\nrules validate PATH | monitor [--rules PATH] | notify receive\npam plan --policy PATH [--json] | pam apply --policy PATH --expect-hash HASH --expect-plan HASH\npam transactions | pam recovery | pam rollback ID | pam confirm ID | pam recover-expired\nusb enroll|verify --path PATH --user NAME | usb list | usb revoke ID\n\n--root PATH  --lang ru|en  --no-color", env!("CARGO_PKG_VERSION"), tr.choose("просмотр и явное управление PAM в Linux", "Linux PAM inspection and explicit policy operations"), tr.choose("Использование", "Usage"))
+    format!("PAM Manager {} — {}\n\n{}: pam-manager [OPTIONS] [COMMAND]\n\nstatus | users [--all] | access | modules | module NAME\nservices | service NAME | usb | device ID | update\nevents [--user NAME] [--service NAME] [--limit 1..1000]\n       [--since TIME] [--failed | --success] [--json] [--follow]\nrules validate PATH | monitor [--rules PATH] | notify receive\npam plan --policy PATH [--json] | pam apply --policy PATH --expect-hash HASH --expect-plan HASH\npam transactions | pam recovery | pam rollback ID | pam confirm ID | pam recover-expired\nusb enroll|verify --path PATH --user NAME | usb list | usb revoke ID\n\n--root PATH  --lang ru|en  --no-color  --cli", env!("CARGO_PKG_VERSION"), tr.choose("просмотр и явное управление PAM в Linux", "Linux PAM inspection and explicit policy operations"), tr.choose("Использование", "Usage"))
 }
 fn pause_view(view: &str, language: Language) -> Result<(), CliError> {
     separate_screen();

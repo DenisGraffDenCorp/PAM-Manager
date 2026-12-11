@@ -44,6 +44,14 @@ cp -r -- "$source_dir"/{src,docs,examples} "$work/input/"
 if [[ -f "$source_dir/src/package_update.rs" ]]; then
   install -Dm644 "$source_dir/packaging/keys/arch.asc" "$work/input/packaging/keys/arch.asc"
 fi
+gui_build_deps=''
+if [[ -f "$source_dir/packaging/org.pam-manager.update.policy" ]]; then
+  gui_build_deps="'gtk4' 'pkgconf'"
+  mkdir "$work/input/gui"
+  cp -- "$source_dir/gui/"{Cargo.toml,Cargo.lock,io.github.denisgraffdencorp.PamManager.desktop} "$work/input/gui/"
+  cp -r -- "$source_dir/gui/src" "$work/input/gui/"
+  cp -- "$source_dir/packaging/org.pam-manager.update.policy" "$work/input/"
+fi
 if [[ -f "$source_dir/packaging/arch/90-pam-manager-ssh-guard.hook" ]]; then
   mkdir -p "$work/input/packaging/arch" "$work/input/ssh-packaging"
   hook=90-pam-manager-ssh-guard.hook
@@ -59,6 +67,7 @@ tar --sort=name --owner=0 --group=0 --numeric-owner \
   -C "$work/input" -cf - . | gzip -n > "$archive"
 read -r digest _ < <(sha256sum -- "$archive")
 sed -e "s/@PKGVER@/$pkgver/" -e "s/@SOURCE_SHA256@/$digest/" \
+  -e "s/@GUI_BUILD_DEPS@/$gui_build_deps/" \
   "$root/packaging/arch/PKGBUILD" > "$work/PKGBUILD"
 
 (

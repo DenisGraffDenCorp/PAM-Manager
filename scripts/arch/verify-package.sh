@@ -23,6 +23,9 @@ check_payload() {
     case "$entry" in
       .BUILDINFO|.MTREE|.PKGINFO|usr/|usr/bin/|usr/lib/|usr/share/|usr/share/doc/|usr/share/licenses/|\
       usr/bin/pam-manager|usr/lib/pam-manager/|usr/lib/pam-manager/pam-manager-usb|\
+      usr/bin/pam-manager-gui|usr/lib/pam-manager/pam-manager-update|\
+      usr/share/applications/|usr/share/applications/io.github.denisgraffdencorp.PamManager.desktop|\
+      usr/share/polkit-1/|usr/share/polkit-1/actions/|usr/share/polkit-1/actions/org.pam-manager.update.policy|\
       usr/lib/pam-manager/pam-manager-pam-probe|\
       usr/lib/systemd/|usr/lib/systemd/system/|usr/lib/systemd/system/sshd.service.d/|\
       usr/lib/systemd/system/pam-manager-ssh-recovery.service|\

@@ -16,6 +16,10 @@ const APT_CACHE: &str = "/usr/bin/apt-cache";
 const PACMAN: &str = "/usr/bin/pacman";
 const SUDO: &str = "/usr/bin/sudo";
 const PACKAGE: &str = "pam-manager";
+pub const GUI_EXECUTABLE: &str = "/usr/bin/pam-manager-gui";
+pub const NO_GRAPHICAL_DISPLAY: i32 = 78;
+const UPDATE_HELPER: &str = "/usr/lib/pam-manager/pam-manager-update";
+const PKEXEC: &str = "/usr/bin/pkexec";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PackageUpdate {
@@ -34,6 +38,7 @@ pub enum PackageError {
     Trust,
     Locked,
     Authorization,
+    Cancelled,
     SshRule,
     CandidateChanged,
     Failed,
@@ -466,7 +471,7 @@ fn arch_candidate() -> Result<Option<String>, PackageError> {
             "-xOf",
             &at("pam-manager.db"),
             "--include",
-            "pam-manager-*/desc",
+            "pam-manager-[0-9]*/desc",
         ]),
         5,
         32768,
@@ -495,6 +500,33 @@ pub fn current_source() -> Result<InstallSource, PackageError> {
         require_tool(crate::paths::PACKAGED_CLI)?;
     }
     Ok(source)
+}
+
+fn packaged_source() -> Result<InstallSource, PackageError> {
+    let cli = crate::paths::PACKAGED_CLI;
+    require_tool(cli)?;
+    match install_source(Path::new(cli)) {
+        source @ (InstallSource::Dpkg | InstallSource::Pacman) => Ok(source),
+        source => Err(PackageError::Unsupported(source)),
+    }
+}
+
+pub fn graphical_source() -> Result<InstallSource, PackageError> {
+    if std::env::current_exe().ok().as_deref() != Some(Path::new(GUI_EXECUTABLE)) {
+        return Err(PackageError::Unsupported(InstallSource::Unmanaged));
+    }
+    require_tool(GUI_EXECUTABLE)?;
+    packaged_source()
+}
+
+pub fn repository(source: InstallSource) -> Option<&'static str> {
+    match source {
+        InstallSource::Dpkg => Some("https://denisgraffdencorp.github.io/PAM-Manager/apt"),
+        InstallSource::Pacman => {
+            Some("https://denisgraffdencorp.github.io/PAM-Manager/arch/x86_64")
+        }
+        _ => None,
+    }
 }
 
 pub fn package_version(source: InstallSource) -> Result<String, PackageError> {
@@ -528,8 +560,48 @@ impl PackageUpdate {
     }
 
     pub fn install(&self) -> Result<String, PackageError> {
+        if current_source()? != self.source {
+            return Err(PackageError::CandidateChanged);
+        }
+        self.install_native(false)
+    }
+
+    pub fn install_graphical(&self) -> Result<String, PackageError> {
         let target = self.target.as_ref().ok_or(PackageError::CandidateChanged)?;
-        if current_source()? != self.source || installed_version(self.source)? != self.installed {
+        if rustix::process::geteuid().is_root() || graphical_source()? != self.source {
+            return Err(PackageError::Authorization);
+        }
+        require_tool(PKEXEC)?;
+        require_tool(UPDATE_HELPER)?;
+        let status = Command::new(PKEXEC)
+            .args([
+                "--disable-internal-agent",
+                UPDATE_HELPER,
+                &self.installed,
+                target,
+            ])
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|_| PackageError::Authorization)?;
+        match status.code() {
+            Some(0) => {}
+            Some(126) => return Err(PackageError::Cancelled),
+            Some(127) => return Err(PackageError::Authorization),
+            Some(code) => return Err(helper_error(code)),
+            None => return Err(PackageError::Failed),
+        }
+        let installed = installed_version(self.source)?;
+        verify_result(&self.installed, target, &installed)?;
+        Ok(installed)
+    }
+
+    fn install_native(&self, graphical: bool) -> Result<String, PackageError> {
+        let target = self.target.as_ref().ok_or(PackageError::CandidateChanged)?;
+        if installed_version(self.source)? != self.installed {
             return Err(PackageError::CandidateChanged);
         }
         // Native package hooks remain authoritative, including races after this check.
@@ -543,7 +615,7 @@ impl PackageUpdate {
         match self.source {
             InstallSource::Dpkg => {
                 ensure_apt_source()?;
-                authorized(APT, &apt_refresh(apt_options()))?;
+                authorized(APT, &apt_refresh(apt_options()), graphical)?;
                 let mut options = apt_options();
                 options.extend(args(&[
                     "--only-upgrade",
@@ -555,19 +627,16 @@ impl PackageUpdate {
                     "install",
                     &format!("{PACKAGE}={target}"),
                 ]));
-                authorized(APT, &options)?;
+                authorized(APT, &options, graphical)?;
             }
             InstallSource::Pacman => {
                 ensure_arch_source()?;
-                authorized(
-                    PACMAN,
-                    &args(&[
-                        "-Syu",
-                        "--needed",
-                        "--",
-                        &format!("{PACKAGE}/{PACKAGE}={target}"),
-                    ]),
-                )?;
+                let mut options = args(&["-Syu", "--needed"]);
+                if graphical {
+                    options.push("--noconfirm".into());
+                }
+                options.extend(args(&["--", &format!("{PACKAGE}/{PACKAGE}={target}")]));
+                authorized(PACMAN, &options, graphical)?;
             }
             other => return Err(PackageError::Unsupported(other)),
         }
@@ -575,6 +644,62 @@ impl PackageUpdate {
         verify_result(&self.installed, target, &installed)?;
         Ok(installed)
     }
+}
+
+/// Entry point used only by the installed polkit executable. The two versions
+/// confirm the user's preview. The helper resolves the signed candidate again.
+pub fn privileged_graphical_update(arguments: &[String]) -> u8 {
+    let result = (|| {
+        if !rustix::process::geteuid().is_root()
+            || std::env::current_exe().ok().as_deref() != Some(Path::new(UPDATE_HELPER))
+        {
+            return Err(PackageError::Authorization);
+        }
+        let [before, target] = arguments else {
+            return Err(PackageError::CandidateChanged);
+        };
+        let source = packaged_source()?;
+        if !valid_version_arg(before)
+            || !valid_version_arg(target)
+            || !published_package(target, source)
+        {
+            return Err(PackageError::CandidateChanged);
+        }
+        let plan = check(source)?;
+        if &plan.installed != before || plan.target.as_ref() != Some(target) {
+            return Err(PackageError::CandidateChanged);
+        }
+        plan.install_native(true)
+    })();
+    result.map_or_else(helper_status, |_| 0)
+}
+
+const HELPER_ERRORS: &[PackageError] = &[
+    PackageError::Source,
+    PackageError::Network,
+    PackageError::Trust,
+    PackageError::Locked,
+    PackageError::Authorization,
+    PackageError::SshRule,
+    PackageError::CandidateChanged,
+    PackageError::Failed,
+    PackageError::Verification,
+    PackageError::Unchanged,
+];
+
+fn helper_status(error: PackageError) -> u8 {
+    20 + HELPER_ERRORS
+        .iter()
+        .position(|value| *value == error)
+        .unwrap_or(7) as u8
+}
+
+fn helper_error(code: i32) -> PackageError {
+    code.checked_sub(20)
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| HELPER_ERRORS.get(index))
+        .copied()
+        .unwrap_or(PackageError::Failed)
 }
 
 fn verify_result(before: &str, target: &str, after: &str) -> Result<(), PackageError> {
@@ -587,9 +712,13 @@ fn verify_result(before: &str, target: &str, after: &str) -> Result<(), PackageE
     }
 }
 
-fn authorized(program: &'static str, arguments: &[OsString]) -> Result<(), PackageError> {
+fn authorized(
+    program: &'static str,
+    arguments: &[OsString],
+    graphical: bool,
+) -> Result<(), PackageError> {
     require_tool(program)?;
-    if !std::io::stdin().is_terminal() {
+    if !graphical && !std::io::stdin().is_terminal() {
         return Err(PackageError::Authorization);
     }
     let mut command = if rustix::process::geteuid().is_root() {
@@ -600,12 +729,16 @@ fn authorized(program: &'static str, arguments: &[OsString]) -> Result<(), Packa
         sudo.args(["--", program]);
         sudo
     };
+    if graphical {
+        command.stdin(Stdio::null()).stdout(Stdio::null());
+    }
     let mut child = command
         .args(arguments)
         .env_clear()
         .env("LC_ALL", "C")
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .env("TERM", "dumb")
+        .envs(graphical.then_some(("DEBIAN_FRONTEND", "noninteractive")))
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| PackageError::Failed)?;
@@ -616,8 +749,10 @@ fn authorized(program: &'static str, arguments: &[OsString]) -> Result<(), Packa
         let mut line = Vec::new();
         // Pacman and sudo can prompt on stderr without a newline.
         while let Ok(count @ 1..) = stderr.read(&mut chunk) {
-            let _ = terminal.write_all(&chunk[..count]);
-            let _ = terminal.flush();
+            if !graphical {
+                let _ = terminal.write_all(&chunk[..count]);
+                let _ = terminal.flush();
+            }
             for byte in &chunk[..count] {
                 if *byte == b'\n' {
                     diagnostic = diagnosis(&String::from_utf8_lossy(&line)).or(diagnostic);
@@ -634,6 +769,25 @@ fn authorized(program: &'static str, arguments: &[OsString]) -> Result<(), Packa
     } else {
         Err(diagnostic.unwrap_or(PackageError::Failed))
     }
+}
+
+pub fn message(tr: crate::locale::Translator, error: PackageError) -> String {
+    let message = match error {
+        PackageError::Unsupported(_) => tr.choose("Установка из меню доступна для системного пакета APT или Pacman.", "Installation from the menu requires an APT or Pacman system package."),
+        PackageError::Tool(tool) => return format!("{}: {tool}", tr.choose("Системная утилита отсутствует или не прошла проверку", "System tool is missing or failed its trust check")),
+        PackageError::Source => tr.choose("Подключите официальный подписанный репозиторий PAM Manager по инструкции проекта.", "Connect the official signed PAM Manager repository using the project instructions."),
+        PackageError::Network => tr.choose("Репозиторий недоступен. Проверьте подключение и повторите проверку.", "The repository is unreachable. Check your connection and try again."),
+        PackageError::Trust => tr.choose("Проверка подписи или срока действия не прошла. Проверьте часы, ключ и состояние репозитория. Сохраните проверку подписей включённой.", "Signature or expiry verification failed. Check the clock, key and repository status. Keep signature verification enabled."),
+        PackageError::Locked => tr.choose("Менеджер пакетов занят. Дождитесь окончания другой операции и повторите проверку.", "The package manager is busy. Wait for the other operation and try again."),
+        PackageError::Authorization => tr.choose("Система не предоставила права администратора.", "Administrator authorization failed."),
+        PackageError::Cancelled => tr.choose("Авторизация отменена.", "Authorization was cancelled."),
+        PackageError::SshRule => tr.choose("Замена пакета заблокирована USB-правилом. Восстановите исходную конфигурацию из независимой локальной консоли и повторите обновление.", "A USB rule blocked package replacement. Restore the original configuration from an independent local console and retry."),
+        PackageError::CandidateChanged => tr.choose("Установленный пакет или доступная версия изменились. Проверьте обновления заново.", "The installed package or available version changed. Check for updates again."),
+        PackageError::Failed => tr.choose("Операция пакетного менеджера не завершилась. Устраните причину из его сообщения и повторите проверку.", "The package operation failed. Resolve the package manager's reported error and check again."),
+        PackageError::Verification => tr.choose("Не удалось подтвердить ожидаемую версию пакета.", "Could not verify the expected package version."),
+        PackageError::Unchanged => tr.choose("Менеджер пакетов завершился успешно, но установленная версия не изменилась.", "The package manager reported success, but the installed version did not change."),
+    };
+    message.to_owned()
 }
 
 #[cfg(test)]
