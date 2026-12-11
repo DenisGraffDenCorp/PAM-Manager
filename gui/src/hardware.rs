@@ -63,18 +63,26 @@ fn usb_page(area: &gtk::Box, tr: Translator) {
     content.set_vexpand(true);
     area.append(&toolbar);
     area.append(&content);
+    let loading = Rc::new(Cell::new(false));
     let update = Rc::new({
         let content = content.downgrade();
         let refresh = refresh.downgrade();
+        let loading = loading.clone();
         move || {
             let (Some(content), Some(refresh)) = (content.upgrade(), refresh.upgrade()) else {
                 return;
             };
-            if !refresh.is_sensitive() {
+            if loading.replace(true) {
                 return;
             }
-            refresh.set_sensitive(false);
-            let weak = refresh.downgrade();
+            if content
+                .root()
+                .and_then(|root| root.focus())
+                .is_some_and(|focused| focused.is_ancestor(&content))
+            {
+                refresh.grab_focus();
+            }
+            let loading = loading.clone();
             load(
                 &content,
                 tr,
@@ -85,9 +93,7 @@ fn usb_page(area: &gtk::Box, tr: Translator) {
                     ))
                 },
                 move |content, result| {
-                    if let Some(refresh) = weak.upgrade() {
-                        refresh.set_sensitive(true);
-                    }
+                    loading.set(false);
                     match result.0 {
                         Ok(data) => {
                             device_table(content, tr, Rc::new(data.devices), Rc::new(result.1))
@@ -123,10 +129,15 @@ fn usb_page(area: &gtk::Box, tr: Translator) {
             if !(usb(file) || other.is_some_and(usb)) || pending.replace(true) {
                 return;
             }
-            let (pending, update, refresh) = (pending.clone(), update.clone(), refresh.clone());
+            let (pending, update, refresh, loading) = (
+                pending.clone(),
+                update.clone(),
+                refresh.clone(),
+                loading.clone(),
+            );
             glib::timeout_add_local(Duration::from_millis(450), move || {
-                if let Some(refresh) = refresh.upgrade() {
-                    if !refresh.is_sensitive() {
+                if refresh.upgrade().is_some() {
+                    if loading.get() {
                         return glib::ControlFlow::Continue;
                     }
                     update();
@@ -252,7 +263,14 @@ fn device_table(
                 }
             }
             detail.append(&scrolled(&blocks));
-            stack.set_visible_child_name("detail");
+            let stack = stack.downgrade();
+            let back = back.downgrade();
+            glib::idle_add_local_once(move || {
+                if let (Some(stack), Some(back)) = (stack.upgrade(), back.upgrade()) {
+                    stack.set_visible_child_name("detail");
+                    back.grab_focus();
+                }
+            });
         }
     });
 }
