@@ -49,7 +49,7 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/source,dst=/input,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/output,dst=/output" \
             "$ARCH_IMAGE" /usr/bin/bash -euo pipefail -c '
-              pacman -Syu --noconfirm --needed rust rust-musl musl pam
+              pacman -Syu --noconfirm --needed rust rust-musl musl pam gtk4 pkgconf
               useradd -m builder
               mkdir /build /baseline /output/previous /output/release
               tar -xzf /input/release.tar.gz -C /build
@@ -85,7 +85,7 @@ jobs:
               if command -v cargo || command -v rustc; then exit 1; fi
               cd /packages/release
               sha256sum --strict --check SHA256SUMS
-              bash /verify-package.sh /packages/previous/pam-manager-*.pkg.tar.zst /packages/release/pam-manager-*.pkg.tar.zst
+              bash /verify-package.sh /packages/previous/pam-manager-[0-9]*.pkg.tar.zst /packages/release/pam-manager-[0-9]*.pkg.tar.zst
             '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -111,7 +111,7 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/deb-output,dst=/packages" \
             docker.io/library/rust@sha256:3ddd9771c00ed2c214d75ba497ad28691ebeaf2279476068dd191cf39b4be033 bash -euo pipefail -c '
               apt-get update
-              apt-get install -y --no-install-recommends dpkg-dev libpam0g-dev musl-tools
+              apt-get install -y --no-install-recommends dpkg-dev libpam0g-dev musl-tools libgtk-4-dev pkg-config
               rustup target add x86_64-unknown-linux-musl
               useradd -m builder
               mkdir /build /baseline /packages/previous /packages/release

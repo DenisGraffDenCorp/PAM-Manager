@@ -43,6 +43,10 @@
   terminal, only after explicit confirmation and only for the native APT or
   Pacman commands that install an approved update. Keep package signatures and
   package guards enabled. Never apply this privilege exception to PAM changes.
+- The desktop updater may request a single package-update action through
+  polkit and the fixed packaged helper. The helper rechecks the signed
+  candidate and installed version, uses the same package guards and accepts
+  no commands, paths or package names from the caller.
 - For PAM changes use the transaction engine: validate prerequisites, bind the
   preview to the original file, preserve a verified backup, replace atomically,
   verify the result and provide rollback and interrupted-operation recovery.

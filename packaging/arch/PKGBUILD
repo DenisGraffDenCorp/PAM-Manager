@@ -7,7 +7,7 @@ arch=('x86_64')
 url='https://github.com/DenisGraffDenCorp/PAM-Manager'
 license=('MIT')
 depends=('glibc' 'pam' 'pacman' 'curl' 'ca-certificates')
-makedepends=('rust' 'rust-musl' 'musl')
+makedepends=('rust' 'rust-musl' 'musl' @GUI_BUILD_DEPS@)
 optdepends=(
   'systemd: journal events and live monitor'
   'openssh: send SSH notifications'
@@ -32,6 +32,9 @@ build() {
   # Keep the helper's startup independent of loader environment variables.
   RUSTFLAGS='-C target-feature=+crt-static' CARGO_PROFILE_RELEASE_STRIP=symbols \
     cargo build --frozen --release --target x86_64-unknown-linux-musl "${features[@]}"
+  if [[ -f org.pam-manager.update.policy ]]; then
+    CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release --manifest-path gui/Cargo.toml
+  fi
   cc $CPPFLAGS $CFLAGS $LDFLAGS pam-probe.c -lpam -o pam-manager-pam-probe
 }
 
@@ -50,6 +53,13 @@ check() {
 
 package() {
   cd "$srcdir/pam-manager"
+  if [[ -f org.pam-manager.update.policy ]]; then
+    optdepends+=('gtk4: desktop frontend' 'polkit: desktop update authorization')
+    install -Dm755 gui/target/release/pam-manager-gui "$pkgdir/usr/bin/pam-manager-gui"
+    install -Dm755 target/x86_64-unknown-linux-musl/release/pam-manager-update "$pkgdir/usr/lib/pam-manager/pam-manager-update"
+    install -Dm644 org.pam-manager.update.policy "$pkgdir/usr/share/polkit-1/actions/org.pam-manager.update.policy"
+    install -Dm644 gui/io.github.denisgraffdencorp.PamManager.desktop "$pkgdir/usr/share/applications/io.github.denisgraffdencorp.PamManager.desktop"
+  fi
   local binary=target/x86_64-unknown-linux-musl/release/pam-manager
   install -Dm755 "$binary" "$pkgdir/usr/bin/pam-manager"
   install -Dm755 "$binary" "$pkgdir/usr/lib/pam-manager/pam-manager-usb"

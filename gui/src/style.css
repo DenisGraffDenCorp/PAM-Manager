@@ -1,0 +1,43 @@
+.topbar {
+    padding: 4px 8px;
+    background: mix(@theme_bg_color, #808080, 0.07);
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.16);
+}
+.topbar button {
+    min-height: 28px;
+    padding: 2px 11px;
+    border-color: transparent;
+    border-radius: 4px;
+    background: transparent;
+    box-shadow: none;
+}
+.topbar button:hover { background: alpha(@theme_fg_color, 0.08); }
+.topbar button:checked {
+    background: alpha(@theme_fg_color, 0.12);
+    border-color: alpha(@theme_fg_color, 0.33);
+}
+.navigation {
+    padding: 10px 8px 8px;
+    min-width: 166px;
+    background: mix(@theme_bg_color, #808080, 0.07);
+}
+.navigation-folded { min-width: 32px; padding: 8px 4px; }
+.dim-label { opacity: 0.86; }
+treeview.view:selected, treeview.view:selected:focus {
+    background-color: mix(@theme_base_color, @theme_text_color, 0.19);
+    color: @theme_text_color;
+}
+.line-numbers { color: mix(@theme_text_color, @theme_base_color, 0.37); }
+paned > separator {
+    min-width: 5px;
+    background: alpha(@theme_fg_color, 0.13);
+}
+.page-toolbar {
+    padding: 8px 10px;
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.11);
+}
+.inset { padding: 14px; }
+.side-inset { padding: 8px 10px; }
+.object-title { font-weight: 600; font-size: 1.13em; }
+.popover-content { padding: 4px; }
+.popover-content button { padding: 4px 8px; }

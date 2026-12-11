@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <action id="org.pam-manager.update">
+    <description>Install an update for PAM Manager</description>
+    <description xml:lang="ru">Установить обновление PAM Manager</description>
+    <message>Administrator authentication is required to install the signed update</message>
+    <message xml:lang="ru">Для установки подписанного обновления нужны права администратора</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/pam-manager/pam-manager-update</annotate>
+  </action>
+</policyconfig>

@@ -29,6 +29,10 @@ if [[ -n $develop_build ]]; then
   source=$scratch/source
   sed -i -E "s/^version = \"[^\"]+\"$/version = \"$experimental_version\"/" "$source/Cargo.toml"
   sed -i "/^name = \"pam-manager\"$/{n;s/^version = .*/version = \"$experimental_version\"/;}" "$source/Cargo.lock"
+  if [[ -f $source/gui/Cargo.toml ]]; then
+    sed -i -E "s/^version = \"[^\"]+\"$/version = \"$experimental_version\"/" "$source/gui/Cargo.toml"
+    sed -i -E "/^name = \"pam-manager(-gui)?\"$/{n;s/^version = .*/version = \"$experimental_version\"/;}" "$source/gui/Cargo.lock"
+  fi
   debversion="${debversion%-1}~develop.$develop_build-1"
   asset_name=pam-manager-experimental
   description="EXPERIMENTAL develop build of PAM Manager"
@@ -68,6 +72,22 @@ printf 'Source: pam-manager\n\nPackage: pam-manager\nArchitecture: amd64\n' > "$
 deps=$(cd "$scratch" && dpkg-shlibdeps -O -e ./pam-probe)
 [[ $deps == shlibs:Depends=?* ]]
 deps=${deps#shlibs:Depends=}
+recommendations=
+replaces=
+if [[ -f $source/packaging/org.pam-manager.update.policy ]]; then
+  (
+    cd "$source"
+    CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release --manifest-path gui/Cargo.toml
+  )
+  install -Dm755 "$CARGO_TARGET_DIR/release/pam-manager-gui" "$stage/usr/bin/pam-manager-gui"
+  install -Dm755 "$CARGO_TARGET_DIR/$target/release/pam-manager-update" "$stage/usr/lib/pam-manager/pam-manager-update"
+  install -Dm644 "$source/packaging/org.pam-manager.update.policy" "$stage/usr/share/polkit-1/actions/org.pam-manager.update.policy"
+  install -Dm644 "$source/gui/io.github.denisgraffdencorp.PamManager.desktop" "$stage/usr/share/applications/io.github.denisgraffdencorp.PamManager.desktop"
+  gui_deps=$(cd "$scratch" && dpkg-shlibdeps -O -e "$stage/usr/bin/pam-manager-gui")
+  [[ $gui_deps == shlibs:Depends=?* && $gui_deps == *libgtk-4-1* ]]
+  recommendations="Recommends: ${gui_deps#shlibs:Depends=}, pkexec, polkitd, adwaita-icon-theme"
+  replaces='Replaces: pam-manager-gui (<< 0.3.0~rc6)'
+fi
 docs="$stage/usr/share/doc/pam-manager"
 install -d "$docs/examples"
 install -m644 "$source"/{README.md,ARCHITECTURE.md} "$docs/"
@@ -75,7 +95,8 @@ find "$source/docs" -maxdepth 1 -type f -name '*.md' ! -name '*WORK-REPORT*' -ex
 install -m644 "$source"/examples/*.{toml,pam} "$docs/examples/"
 install -m644 "$recipe/LICENSE" "$docs/copyright"
 install -m644 /usr/share/doc/musl/copyright "$docs/copyright.musl"
-cat > "$stage/DEBIAN/control" <<EOF
+{
+  cat <<EOF
 Package: pam-manager
 Version: $debversion
 Section: admin
@@ -90,6 +111,8 @@ Description: $description
  Examine Linux sign-in configuration and activity. USB and isolated PAM
  policy operations require explicit administrator action.
 EOF
+  if [[ -n $recommendations ]]; then printf '%s\n' "$recommendations" "$replaces"; fi
+} > "$stage/DEBIAN/control"
 # Keep the release asset name URL-safe. The control version retains Debian's
 # tilde ordering, so an eventual stable 0.3.0 is newer than the candidates.
 asset_version=${debversion/\~/}

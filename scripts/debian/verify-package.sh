@@ -55,6 +55,9 @@ for package in "$old" "$new"; do
     case "$path" in
       ./|./usr/|./usr/bin/|./usr/lib/|./usr/share/|./usr/share/doc/|\
       ./usr/bin/pam-manager|./usr/lib/pam-manager/|./usr/lib/pam-manager/pam-manager-usb|\
+      ./usr/bin/pam-manager-gui|./usr/lib/pam-manager/pam-manager-update|\
+      ./usr/share/applications/|./usr/share/applications/io.github.denisgraffdencorp.PamManager.desktop|\
+      ./usr/share/polkit-1/|./usr/share/polkit-1/actions/|./usr/share/polkit-1/actions/org.pam-manager.update.policy|\
       ./usr/lib/pam-manager/pam-manager-pam-probe|./usr/share/doc/pam-manager/*|\
       ./usr/lib/systemd/|./usr/lib/systemd/system/|./usr/lib/systemd/system/ssh.service.d/|\
       ./usr/lib/systemd/system/pam-manager-ssh-recovery.service|\
@@ -134,18 +137,10 @@ install -m600 /usr/share/doc/pam-manager/examples/pam-manager-test-policy.toml "
 /usr/bin/pam-manager --lang en pam plan --policy "$policy_dir/test.toml" --json > "$tmp/plan"
 grep -q '/usr/lib/pam-manager/pam-manager-usb' "$tmp/plan"
 [[ ! -e /etc/pam.d/pam-manager-test ]]
-for attempt in 1 2 3; do
-  if runuser -u nobody -- /usr/bin/pam-manager --lang en update > "$tmp/update" 2>&1; then
-    break
-  fi
-  cat "$tmp/update"
-  if ! grep -Fq 'GitHub HTTPS request failed' "$tmp/update" || [[ $attempt == 3 ]]; then
-    exit 1
-  fi
-  sleep "$((attempt * 2))"
-done
-cat "$tmp/update"
-grep -q 'Installed via: apt/dpkg' "$tmp/update"
+if [[ ${PAM_MANAGER_VERIFY_ONLINE_UPDATE:-} == 1 ]]; then
+  runuser -u nobody -- /usr/bin/pam-manager --lang en update | tee "$tmp/update"
+  grep -q 'Installed via: apt/dpkg' "$tmp/update"
+fi
 snapshot | cmp - "$tmp/before"
 apt-get install -y --reinstall --no-install-recommends "$new"
 snapshot | cmp - "$tmp/before"

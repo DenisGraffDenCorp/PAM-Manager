@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PAM Manager
+Comment=Inspect Linux PAM configuration and authentication events
+Comment[ru]=Просмотр конфигурации PAM и событий аутентификации
+Exec=/usr/bin/pam-manager-gui
+Icon=preferences-system
+Terminal=false
+Categories=System;Settings;
