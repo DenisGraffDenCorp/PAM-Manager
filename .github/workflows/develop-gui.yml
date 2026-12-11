@@ -1,0 +1,67 @@
+name: Experimental GUI .deb (develop)
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - gui/**
+      - scripts/debian/build-gui.sh
+      - .github/workflows/develop-gui.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: develop-gui
+  cancel-in-progress: true
+
+jobs:
+  kali-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build standalone Kali amd64 package
+        run: |
+          mkdir "$RUNNER_TEMP/gui-out"
+          docker run --rm --platform linux/amd64 \
+            -v "$GITHUB_WORKSPACE:/src" -v "$RUNNER_TEMP/gui-out:/out" -e BUILD_NUMBER \
+            kalilinux/kali-rolling bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends cargo rustc pkg-config libgtk-4-dev build-essential dpkg-dev ca-certificates
+              cd /src
+              bash scripts/debian/build-gui.sh "$BUILD_NUMBER" /out
+            '
+      - name: Verify the installed GUI on a fresh Kali client
+        run: |
+          docker run --rm --platform linux/amd64 -v "$RUNNER_TEMP/gui-out:/out:ro" \
+            kalilinux/kali-rolling bash -euc '
+              cd /out
+              sha256sum --strict --check SHA256SUMS.gui
+              apt-get update
+              apt-get install -y --no-install-recommends ./pam-manager-gui_*.deb xvfb xauth xdotool dbus openbox adwaita-icon-theme
+              ! command -v cargo
+              ! command -v pam-manager
+              test -r /usr/share/applications/io.github.denisgraffdencorp.PamManager.desktop
+              useradd -m tester
+              runuser -u tester -- env HOME=/home/tester GTK_A11Y=none GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 \
+                timeout 45s xvfb-run -a dbus-run-session -- bash -euc '\''
+                  openbox >/tmp/openbox.log 2>&1 &
+                  pam-manager-gui >/tmp/gui.log 2>&1 &
+                  pid=$!
+                  window=$(xdotool search --sync --onlyvisible --name "^PAM Manager$")
+                  xdotool windowactivate --sync "$window" key ctrl+q || true
+                  wait "$pid"
+                  cat /tmp/gui.log
+                  ! grep -Eq "CRITICAL|panicked" /tmp/gui.log
+                '\''
+            '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pam-manager-gui-kali-amd64-${{ github.run_number }}.${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gui-out/*
+          if-no-files-found: error
