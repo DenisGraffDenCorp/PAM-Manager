@@ -1,9 +1,10 @@
 use crate::widgets::*;
-use gtk::prelude::*;
+use gtk::{gio, glib, prelude::*};
+use pam_manager::usb_auth::linux::{mounts, Mount};
 use pam_manager::{
     device_model::UsbStorageDevice, devices::collect_devices, locale::Translator, paths::SystemRoot,
 };
-use std::rc::Rc;
+use std::{cell::Cell, os::unix::fs::MetadataExt, path::Path, rc::Rc, time::Duration};
 
 pub fn page(area: &gtk::Box, tr: Translator) {
     let outer = column(8);
@@ -62,25 +63,35 @@ fn usb_page(area: &gtk::Box, tr: Translator) {
     content.set_vexpand(true);
     area.append(&toolbar);
     area.append(&content);
-    let update = {
+    let update = Rc::new({
         let content = content.downgrade();
         let refresh = refresh.downgrade();
         move || {
             let (Some(content), Some(refresh)) = (content.upgrade(), refresh.upgrade()) else {
                 return;
             };
+            if !refresh.is_sensitive() {
+                return;
+            }
             refresh.set_sensitive(false);
             let weak = refresh.downgrade();
             load(
                 &content,
                 tr,
-                || Ok(collect_devices(&SystemRoot::real_system())),
+                || {
+                    Ok((
+                        collect_devices(&SystemRoot::real_system()),
+                        mounts().map_err(|error| error.to_string()),
+                    ))
+                },
                 move |content, result| {
                     if let Some(refresh) = weak.upgrade() {
                         refresh.set_sensitive(true);
                     }
-                    match result {
-                        Ok(data) => device_table(content, tr, Rc::new(data.devices)),
+                    match result.0 {
+                        Ok(data) => {
+                            device_table(content, tr, Rc::new(data.devices), Rc::new(result.1))
+                        }
                         Err(error) => note(
                             content,
                             &format!(
@@ -95,9 +106,40 @@ fn usb_page(area: &gtk::Box, tr: Translator) {
                 },
             );
         }
-    };
+    });
     update();
-    refresh.connect_clicked(move |_| update());
+    let monitor = gio::File::for_path("/dev/disk/by-id")
+        .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        .ok();
+    if let Some(monitor) = &monitor {
+        let update = update.clone();
+        let refresh = refresh.downgrade();
+        let pending = Rc::new(Cell::new(false));
+        monitor.connect_changed(move |_, file, other, _| {
+            let usb = |file: &gio::File| {
+                file.basename()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("usb-"))
+            };
+            if !(usb(file) || other.is_some_and(usb)) || pending.replace(true) {
+                return;
+            }
+            let (pending, update, refresh) = (pending.clone(), update.clone(), refresh.clone());
+            glib::timeout_add_local(Duration::from_millis(450), move || {
+                if let Some(refresh) = refresh.upgrade() {
+                    if !refresh.is_sensitive() {
+                        return glib::ControlFlow::Continue;
+                    }
+                    update();
+                }
+                pending.set(false);
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    refresh.connect_clicked(move |_| {
+        let _keep_monitor_for_this_page = &monitor;
+        update();
+    });
 }
 
 fn sizes(device: &UsbStorageDevice) -> String {
@@ -121,7 +163,12 @@ fn identity(device: &UsbStorageDevice) -> String {
     }
 }
 
-fn device_table(content: &gtk::Box, tr: Translator, devices: Rc<Vec<UsbStorageDevice>>) {
+fn device_table(
+    content: &gtk::Box,
+    tr: Translator,
+    devices: Rc<Vec<UsbStorageDevice>>,
+    mounts: Rc<Result<Vec<Mount>, String>>,
+) {
     if devices.is_empty() {
         note(
             content,
@@ -135,17 +182,10 @@ fn device_table(content: &gtk::Box, tr: Translator, devices: Rc<Vec<UsbStorageDe
     let (tree, store) = table(&[
         tr.choose("Устройство", "Device"),
         tr.choose("Размер", "Capacity"),
-        tr.choose("Идентификатор", "Identifier"),
+        "VID:PID",
     ]);
     for device in devices.iter() {
-        add_row(
-            &store,
-            &[
-                &device.name,
-                &sizes(device),
-                device.usb.serial.as_deref().unwrap_or(&identity(device)),
-            ],
-        );
+        add_row(&store, &[&device.name, &sizes(device), &identity(device)]);
     }
     let overview = scrolled(&tree);
     tree.set_activate_on_single_click(true);
@@ -191,7 +231,7 @@ fn device_table(content: &gtk::Box, tr: Translator, devices: Rc<Vec<UsbStorageDe
             let (blocks, list) = table(&[
                 tr.choose("Путь", "Path"),
                 tr.choose("Файловая система", "Filesystem"),
-                "UUID",
+                tr.choose("Точки монтирования", "Mount points"),
             ]);
             for disk in &device.block_devices {
                 for (path, fs) in std::iter::once((&disk.device_node, &disk.filesystem)).chain(
@@ -206,7 +246,7 @@ fn device_table(content: &gtk::Box, tr: Translator, devices: Rc<Vec<UsbStorageDe
                             fs.as_ref()
                                 .and_then(|f| f.filesystem_type.as_deref())
                                 .unwrap_or("—"),
-                            fs.as_ref().and_then(|f| f.uuid.as_deref()).unwrap_or("—"),
+                            &mount_points(path, mounts.as_deref().ok(), tr),
                         ],
                     );
                 }
@@ -215,4 +255,25 @@ fn device_table(content: &gtk::Box, tr: Translator, devices: Rc<Vec<UsbStorageDe
             stack.set_visible_child_name("detail");
         }
     });
+}
+
+fn mount_points(path: &Path, mounts: Option<&[Mount]>, tr: Translator) -> String {
+    let (Some(mounts), Ok(metadata)) = (mounts, std::fs::metadata(path)) else {
+        return tr.choose("Не определены", "Unknown").into();
+    };
+    let device = format!(
+        "{}:{}",
+        rustix::fs::major(metadata.rdev()),
+        rustix::fs::minor(metadata.rdev())
+    );
+    let points = mounts
+        .iter()
+        .filter(|mount| mount.device == device)
+        .map(|mount| mount.path.display().to_string())
+        .collect::<Vec<_>>();
+    if points.is_empty() {
+        "—".into()
+    } else {
+        points.join(", ")
+    }
 }
